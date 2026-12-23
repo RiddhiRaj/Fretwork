@@ -270,9 +270,9 @@ void Window::togglePlay() {
 void Window::stop(bool rewind) {
     if (take) {
         engine.stopTake();
+        const bool dropped = device.dropouts() != startDrops;
         auto finished = std::move(take);
         finished->finish();
-        bool problem = finished->failed || device.dropouts() != startDrops;
         protect([&] {
             if (finished->frames == 0)
                 fail("No frames captured. Check the input device.");
@@ -292,9 +292,16 @@ void Window::stop(bool rewind) {
             modified();
             message("Dry take saved    ·    " + finished->path);
         });
-        if (problem)
-            error("Recording was interrupted or samples were dropped. Check the take at\n" +
-                  finished->path);
+        if (finished->failed) {
+            error("Recording was interrupted. Check the take at\n" + finished->path);
+        } else if (dropped) {
+            const auto text =
+                "Samples were dropped during recording. Check the take at\n" + finished->path;
+            message(text);
+            QMessageBox warning(QMessageBox::Warning, "Fretwork", text, QMessageBox::Ok, this);
+            warning.setObjectName("recordingDropout");
+            warning.exec();
+        }
     } else
         engine.playing = false;
     seek(rewind ? 0 : returnTo);
