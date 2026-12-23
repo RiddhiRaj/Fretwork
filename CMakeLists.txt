@@ -11,7 +11,7 @@ pkg_check_modules(SRC REQUIRED IMPORTED_TARGET samplerate)
 find_library(SNDFILE NAMES sndfile libsndfile.so.1 REQUIRED)
 find_library(LILV NAMES lilv-0 liblilv-0.so.0 REQUIRED)
 find_library(JACK NAMES jack libjack.so.0 REQUIRED)
-add_library(studio STATIC src/tuner.cpp src/demo.cpp src/engine.cpp src/effects.cpp src/project.cpp src/device.cpp
+add_library(studio STATIC src/midi.cpp src/tuner.cpp src/demo.cpp src/engine.cpp src/effects.cpp src/project.cpp src/device.cpp
   src/plugins.cpp src/vst3.cpp src/clap.cpp)
 target_include_directories(studio PUBLIC src)
 option(LEGACY_VST "Build legacy VeSTige plug-in host (GPL-2.0-or-later interface)" ON)

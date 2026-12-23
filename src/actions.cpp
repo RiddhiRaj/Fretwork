@@ -269,6 +269,29 @@ void Window::dropEvent(QDropEvent* e){
     for(auto& url:e->mimeData()->urls())if(url.isLocalFile())paths<<url.toLocalFile();
     if(paths.empty())return;
     if(paths.first().endsWith(".fret"))open(paths.first());
+    else if(paths.size()==1&&QStringList{"mid","midi"}.contains(QFileInfo(paths.first()).suffix().toLower()))importMidi(paths.first());
     else importAudio(paths);
+}
+} // namespace fw
+namespace fw {
+void Window::importMidi(QString file){
+    if(take)return;
+    if(file.isEmpty())file=QFileDialog::getOpenFileName(this,"Import notes at session tempo",QDir::homePath(),"MIDI (*.mid *.midi)");
+    if(file.isEmpty())return;
+    protect([&]{
+        auto parts=readMidi(file,p.beat(),snapped(engine.position));
+        if(p.tracks.size()+parts.size()>maxTracks)fail("Too many tracks");
+        remember();sel={int(p.tracks.size()),0};
+        for(auto& part:parts){part.color=int(p.tracks.size())%8;p.tracks.push_back(std::move(part));}
+        tabs->setCurrentIndex(1);modified(true);view->fit();
+        message("Imported notes at session tempo    ·    "+file);
+    });
+}
+void Window::exportMidi(){
+    if(take)return;
+    auto file=QFileDialog::getSaveFileName(this,"Export note tracks",sessionsDir()+"/"+p.name+".mid","MIDI (*.mid)");
+    if(file.isEmpty())return;
+    if(!file.endsWith(".mid"))file+=".mid";
+    protect([&]{writeMidi(p,file);message("Exported note tracks    ·    "+file);});
 }
 } // namespace fw

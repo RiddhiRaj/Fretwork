@@ -169,9 +169,12 @@ void writeProject(const Project& p,const QString& path){
     }
     Obj doc{{"fretwork",1},{"rate",rate},{"name",p.name},{"tempo",p.tempo},{"master",p.master},
             {"loop",p.loop},{"click",p.click},{"left",double(p.left)},{"right",double(p.right)},{"tracks",tracks}};
-    AtomicOutput out(path);
     QByteArray bytes=QJsonDocument(doc).toJson(QJsonDocument::Compact);
     if(bytes.size()>32*1024*1024)fail("Session manifest exceeds 32 MiB");
+    writeBytes(path,bytes);
+}
+void writeBytes(const QString& path,const QByteArray& bytes){
+    AtomicOutput out(path);
     if(!out.open(QIODevice::WriteOnly)||out.write(bytes)!=bytes.size()||!out.commit())fail(out.errorString());
 }
 Project readProject(const QString& path,bool trusted,QStringList& warnings){

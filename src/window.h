@@ -129,6 +129,8 @@ class Window:public QMainWindow {
     void replace(Project,QString file={},bool demo=false);
     void open(QString file={});
     void importAudio(QStringList files={});
+    void importMidi(QString file={});
+    void exportMidi();
     void exportAudio();
     void closeEvent(QCloseEvent*)override;
     void dragEnterEvent(QDragEnterEvent*)override;

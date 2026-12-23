@@ -270,6 +270,8 @@ void Window::menus(){
     file->addAction("Save as…",this,[this]{save(true);},QKeySequence::SaveAs);
     file->addSeparator();
     file->addAction("Import audio…",this,[this]{importAudio();},QKeySequence("Ctrl+I"));
+    file->addAction("Import MIDI…",this,[this]{importMidi();});
+    file->addAction("Export MIDI…",this,&Window::exportMidi);
     file->addAction("Export mix…",this,[this]{exportAudio();},QKeySequence("Ctrl+E"));
     file->addAction("Quit",this,&QWidget::close,QKeySequence::Quit);
     auto edit=menuBar()->addMenu("&Edit");

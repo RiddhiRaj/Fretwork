@@ -90,6 +90,25 @@ static void tuning(){
     p.setTempo(60);CHECK(p.tracks[0].clips[0].start==2*rate);
     CHECK(p.tracks[0].clips[0].notes[0].length==12000);
 }
+static void midi(const QTemporaryDir& dir){
+    auto midi=dir.filePath("notes.mid");
+    auto p=demo();
+    writeMidi(p,midi);
+    auto tracks=readMidi(midi,p.beat(),1024);CHECK(tracks.size()==2);
+    CHECK(tracks[0].clips[0].notes.size()==40&&tracks[1].clips[0].notes.size()==48);
+    CHECK(tracks[0].clips[0].start==1024&&tracks[0].clips[0].notes.front().pitch==33);
+    auto format0=QByteArray::fromHex("4d546864000000060000000100604d54726b0000000f0099247f002a70602400002a0000ff2f00");
+    format0[21]=17;
+    writeBytes(midi,format0);
+    tracks=readMidi(midi,p.beat(),0);CHECK(tracks.size()==1&&tracks[0].voice==Voice::Kit);
+    auto& notes=tracks[0].clips.front().notes;
+    CHECK(notes.size()==2&&notes[0].length==p.beat());
+    for(int n=0;n<format0.size();++n){
+        writeBytes(midi,format0.left(n));
+        bool failed=false;try{readMidi(midi,p.beat(),0);}catch(...){failed=true;}
+        CHECK(failed);
+    }
+}
 static void files(const QTemporaryDir& dir){
     const QString file=dir.filePath("session.fret");
     auto p=demo();
@@ -171,7 +190,7 @@ int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
     try{
         QTemporaryDir dir;CHECK(dir.isValid());
-        mixing();tuning();recording(dir);files(dir);plugins(app.arguments(),dir);
+        mixing();tuning();midi(dir);recording(dir);files(dir);plugins(app.arguments(),dir);
     }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
     return 0;
 }
