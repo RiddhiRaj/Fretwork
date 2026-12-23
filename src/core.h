@@ -16,15 +16,21 @@ constexpr int rate = 48000;
 constexpr int block = 512;
 constexpr int maxTracks = 96;
 constexpr int maxInputs = 8;
-constexpr int maxState = 8*1024*1024;
+constexpr int maxState = 8 * 1024 * 1024;
 constexpr Frame maxTime = Frame{rate} * 60 * 60 * 12;
 constexpr float pi = 3.14159265358979323846f;
 constexpr int peakStep = 128;
-inline float amp(float db) {return db <= -60 ? 0.f : std::exp2(db/6.02059991f);}
-[[noreturn]] inline void fail(const QString& message){throw std::runtime_error(message.toStdString());}
-struct Stereo {float l=0,r=0;};
-static_assert(sizeof(Stereo)==2*sizeof(float));
-using Input=std::array<float,maxInputs>;
+inline float amp(float db) {
+    return db <= -60 ? 0.f : std::exp2(db / 6.02059991f);
+}
+[[noreturn]] inline void fail(const QString& message) {
+    throw std::runtime_error(message.toStdString());
+}
+struct Stereo {
+    float l = 0, r = 0;
+};
+static_assert(sizeof(Stereo) == 2 * sizeof(float));
+using Input = std::array<float, maxInputs>;
 struct Sample {
     QString id;
     std::vector<Stereo> audio;
@@ -32,20 +38,28 @@ struct Sample {
     void index();
     float peak(Frame from, Frame to) const;
 };
-struct Note {Frame start, length; int pitch; float velocity;};
+struct Note {
+    Frame start, length;
+    int pitch;
+    float velocity;
+};
 struct Clip {
     QString name;
-    Frame start=0, length=0, offset=0;
+    Frame start = 0, length = 0, offset = 0;
     std::shared_ptr<const Sample> sample;
     std::vector<Note> notes;
-    float gain=0;
-    Frame fadeIn=0,fadeOut=0;
-    Frame end() const{return start+length;}
+    float gain = 0;
+    Frame fadeIn = 0, fadeOut = 0;
+    Frame end() const { return start + length; }
 };
-struct Key { int at, pitch; float velocity; bool down; };
+struct Key {
+    int at, pitch;
+    float velocity;
+    bool down;
+};
 struct Keys {
-    std::array<Key,256> events;
-    int size=0;
+    std::array<Key, 256> events;
+    int size = 0;
     void push(Key e);
 };
 struct Context {
@@ -54,63 +68,70 @@ struct Context {
     bool playing;
     const Keys& keys;
 };
-struct Param {QString name; float initial;};
+struct Param {
+    QString name;
+    float initial;
+};
 struct Plugin {
     QString name;
     std::vector<Param> params;
-    bool instrument=false;
-    virtual ~Plugin()=default;
-    virtual void process(float* l,float* r,int n,std::span<const float> values,const Context& context)=0;
-    virtual void reset(){}
-    virtual void idle(){}
-    virtual QByteArray state(){return {};}
+    bool instrument = false;
+    virtual ~Plugin() = default;
+    virtual void process(float* l, float* r, int n, std::span<const float> values,
+                         const Context& context) = 0;
+    virtual void reset() {}
+    virtual void idle() {}
+    virtual QByteArray state() { return {}; }
 };
 struct Descriptor {
     QString format, path, id, name;
-    bool native() const{return format=="Built-in";}
+    bool native() const { return format == "Built-in"; }
 };
 struct Slot {
     Descriptor desc;
     std::shared_ptr<Plugin> unit;
     std::vector<float> values;
-    bool bypass=false;
+    bool bypass = false;
     QByteArray state;
 };
 enum class Voice { Audio, Keys, Bass, Kit };
 struct Track {
-    QString name="Guitar";
-    Voice voice=Voice::Audio;
-    int color=0, input=0; // -1 is stereo pair 1+2
-    bool monitor=false, mute=false,solo=false,armed=false;
-    float db=0,pan=0;
+    QString name = "Guitar";
+    Voice voice = Voice::Audio;
+    int color = 0, input = 0; // -1 is stereo pair 1+2
+    bool monitor = false, mute = false, solo = false, armed = false;
+    float db = 0, pan = 0;
     std::vector<Clip> clips;
     std::vector<Slot> rack;
-    Stereo source(const Input& in)const{
-        return input<0?Stereo{in[0],in[1]}:Stereo{in[input],in[input]};
+    Stereo source(const Input& in) const {
+        return input < 0 ? Stereo{in[0], in[1]} : Stereo{in[input], in[input]};
     }
 };
 struct Project {
-    QString name="Untitled";
-    int tempo=120;
-    float master=-3;
-    bool loop=false,click=false;
-    Frame left=0,right=8*rate;
+    QString name = "Untitled";
+    int tempo = 120;
+    float master = -3;
+    bool loop = false, click = false;
+    Frame left = 0, right = 8 * rate;
     std::vector<Track> tracks{Track{}};
-    Frame beat() const{return std::llround(60.*rate/tempo);}
-    Frame bar() const{return beat()*4;}
+    Frame beat() const { return std::llround(60. * rate / tempo); }
+    Frame bar() const { return beat() * 4; }
     Frame end() const;
     void setTempo(int bpm);
 };
-struct Selection { int track=0,clip=-1; };
-void splitClip(Track&,int index,Frame cut);
+struct Selection {
+    int track = 0, clip = -1;
+};
+void splitClip(Track&, int index, Frame cut);
 Project demo();
 std::shared_ptr<Sample> readAudio(const QString&);
-void writeBytes(const QString& path,const QByteArray& bytes);
+void writeBytes(const QString& path, const QByteArray& bytes);
 std::vector<Track> readMidi(const QString&, Frame beat, Frame start);
-void writeMidi(const Project&,const QString&);
-void writeProject(const Project&,const QString&);
-Project readProject(const QString&,bool trusted,QStringList& warnings);
-void bounce(const Project&,const QString&,Frame first,Frame end,const std::function<bool(double)>& progress={});
+void writeMidi(const Project&, const QString&);
+void writeProject(const Project&, const QString&);
+Project readProject(const QString&, bool trusted, QStringList& warnings);
+void bounce(const Project&, const QString&, Frame first, Frame end,
+            const std::function<bool(double)>& progress = {});
 QString sessionsDir();
 
 std::vector<Descriptor> builtins();
@@ -118,66 +139,73 @@ std::vector<Descriptor> scanFile(const QString&);
 std::vector<Descriptor> scanLV2();
 std::vector<Descriptor> scanVst(const QString&);
 std::vector<Descriptor> scanClap(const QString&);
-std::shared_ptr<Plugin> makeVst(const Descriptor&,const QByteArray&);
-std::shared_ptr<Plugin> makeClap(const Descriptor&,const QByteArray&);
+std::shared_ptr<Plugin> makeVst(const Descriptor&, const QByteArray&);
+std::shared_ptr<Plugin> makeClap(const Descriptor&, const QByteArray&);
 std::shared_ptr<Plugin> makeBuiltin(const QString&);
-Slot load(const Descriptor&,const QByteArray& state={});
-QStringList pluginFiles(const QStringList& extra={});
+Slot load(const Descriptor&, const QByteArray& state = {});
+QStringList pluginFiles(const QStringList& extra = {});
 class Recorder;
-struct Meters{
-    std::array<std::atomic<float>,maxTracks> tracks{};
-    std::atomic<float> left{0},right{0},input{0};
+struct Meters {
+    std::array<std::atomic<float>, maxTracks> tracks{};
+    std::atomic<float> left{0}, right{0}, input{0};
 };
-void render(const Project&,Frame pos,int n,const Input* in,Stereo* output,
-            bool playing,bool click,bool restart,Meters* meters=nullptr);
+void render(const Project&, Frame pos, int n, const Input* in, Stereo* output, bool playing, bool click,
+            bool restart, Meters* meters = nullptr);
 void resetPlugins(const Project&);
 
-template<class T,size_t capacity> class Ring {
-    static_assert((capacity & (capacity-1))==0);
-    std::vector<T> data=std::vector<T>(capacity);
+template <class T, size_t capacity> class Ring {
+    static_assert((capacity & (capacity - 1)) == 0);
+    std::vector<T> data = std::vector<T>(capacity);
     alignas(64) std::atomic<size_t> head{0};
     alignas(64) std::atomic<size_t> tail{0};
-public:
-    bool push(const T& v){
-        const auto i=head.load(std::memory_order_relaxed);
-        if(i-tail.load(std::memory_order_acquire)>=capacity) return false;
-        data[i&(capacity-1)]=v;
-        head.store(i+1,std::memory_order_release); return true;
+
+  public:
+    bool push(const T& v) {
+        const auto i = head.load(std::memory_order_relaxed);
+        if (i - tail.load(std::memory_order_acquire) >= capacity)
+            return false;
+        data[i & (capacity - 1)] = v;
+        head.store(i + 1, std::memory_order_release);
+        return true;
     }
-    bool pop(T& v){
-        const auto i=tail.load(std::memory_order_relaxed);
-        if(i==head.load(std::memory_order_acquire))return false;
-        v=data[i&(capacity-1)];
-        tail.store(i+1,std::memory_order_release); return true;
+    bool pop(T& v) {
+        const auto i = tail.load(std::memory_order_relaxed);
+        if (i == head.load(std::memory_order_acquire))
+            return false;
+        v = data[i & (capacity - 1)];
+        tail.store(i + 1, std::memory_order_release);
+        return true;
     }
-    size_t size()const{return head.load()-tail.load();}
-    void clear(){head=tail=0;}
+    size_t size() const { return head.load() - tail.load(); }
+    void clear() { head = tail = 0; }
 };
 // Single-note detector. Only the decimator runs in the audio callback.
 class Tuner {
-    Ring<float,8192> samples;
+    Ring<float, 8192> samples;
     std::atomic<int> channel{-2};
-    int count=0;
-    float sum=0;
-public:
+    int count = 0;
+    float sum = 0;
+
+  public:
     void listen(int input);
-    void stop(){channel=-2;}
-    void send(const Input* in,int n);
+    void stop() { channel = -2; }
+    void send(const Input* in, int n);
     float frequency();
 };
 
 // One publisher on the application thread, one reader in the output callback.
 // Retire old sessions and their last plug-in references only on the application thread.
-class Engine{
+class Engine {
     std::unique_ptr<Project> current;
     std::vector<std::unique_ptr<Project>> retired;
     std::atomic<Project*> live{nullptr};
     std::atomic<bool> reading{false}, parked{false};
     std::atomic<Frame> target{-1};
     std::atomic<Recorder*> sink{nullptr};
-    Frame cursor=0;
-    bool running=false;
-public:
+    Frame cursor = 0;
+    bool running = false;
+
+  public:
     Meters meters;
     Tuner tuner;
     std::atomic<Frame> position{0};
@@ -186,27 +214,28 @@ public:
     void publish(const Project&);
     void collect();
     void park();
-    void resume(){parked=false;}
-    void seek(Frame f){target=position=std::clamp(f,Frame(0),maxTime);}
+    void resume() { parked = false; }
+    void seek(Frame f) { target = position = std::clamp(f, Frame(0), maxTime); }
     void startTake(Recorder&);
     void captureState(Project&);
     void stopTake();
-    void process(const Input* in,Stereo* out,int frames);
+    void process(const Input* in, Stereo* out, int frames);
 };
 
-class Recorder{
+class Recorder {
     struct Writer;
-    Ring<Stereo,262144> ring;
+    Ring<Stereo, 262144> ring;
     std::unique_ptr<Writer> worker;
-public:
+
+  public:
     const QString path;
     const int track;
     const Frame start;
     std::atomic<bool> failed{false};
     std::atomic<Frame> frames{0};
-    Recorder(QString file,int track,Frame start);
+    Recorder(QString file, int track, Frame start);
     ~Recorder();
-    void capture(const Track&,const Input*,int n);
+    void capture(const Track&, const Input*, int n);
     void finish();
 };
 } // namespace fw
