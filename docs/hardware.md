@@ -4,7 +4,7 @@ Use a disposable session until you have confirmed the device, channel routing an
 
 ## Check visibility
 
-Connect the interface before opening Audio setup. Run these commands from the desktop session that owns the audio devices.
+Connect the interface before opening Audio setup. With an installed package, substitute `fretwork` for `./run` below. Run these commands from the desktop session that owns the audio devices.
 
 ```sh
 ./run --devices

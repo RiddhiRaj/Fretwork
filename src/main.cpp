@@ -39,8 +39,13 @@ int main(int argc, char** argv) {
     using namespace fw;
     QCoreApplication::setOrganizationName("Fretwork");
     QCoreApplication::setApplicationName("Fretwork");
+    QCoreApplication::setApplicationVersion(FRETWORK_VERSION);
     try {
         const QString cmd = argc > 1 ? QString::fromLocal8Bit(argv[1]) : "";
+        if (cmd == "--version" && argc == 2) {
+            std::cout << "Fretwork " << FRETWORK_VERSION << '\n';
+            return 0;
+        }
         if (cmd == "--check-pitch" && argc == 2) {
             QCoreApplication app(argc, argv);
             return checkPitch();
@@ -95,7 +100,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd.startsWith("-") && cmd != "--blank") {
-            std::cerr << "Usage: fretwork [--blank | --devices | session.fret]\n"
+            std::cerr << "Usage: fretwork [--blank | --devices | --version | session.fret]\n"
                       << "       fretwork --render session.fret new.wav\n"
                       << "       fretwork --check-pitch\n"
                       << "       fretwork --render-demo new.flac\n";

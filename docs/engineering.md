@@ -78,6 +78,25 @@ ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build
 
 This configuration disables leak detection. Keep release timing results separate from sanitizer runs. Apply `clang-format` to code under `src/` and `tests/`. Preserve the original files in `third_party/`.
 
+## Packaging a release
+
+On Ubuntu 24.04 amd64, use a clean Git checkout with the [build dependencies](../README.md#build-from-source), Git, dpkg-dev, binutils, tar and gzip. Set the application version in `CMakeLists.txt`, update the download links and add notes under `docs/releases/` before committing. Then run
+
+```sh
+./tools/package-linux
+cd build-release/v0.1.0-alpha.1
+sha256sum --check SHA256SUMS
+apt-get --simulate install ./fretwork-0.1.0-alpha.1-ubuntu24.04-amd64.deb
+```
+
+The script builds a fresh archive of HEAD, runs CTest, stages the installation, derives Debian dependencies from the executable and packages both binaries and corresponding source. It refuses to overwrite a previous output directory. Test the extracted executable with `--check-pitch` and `--render-demo` before tagging the same commit.
+
+## Optional storage-drive checkout
+
+To create an independent working repository under `/mnt/linuxdata/Fretwork`, run `./install-linuxdata` in a terminal with write access to the drive. It clones the committed `main` history, verifies the checkout, removes the local origin reference, builds, runs tests and launches the copy. It leaves the original directory alone and stops if the destination already exists. Use `--build-only` to skip launch. Use the new checkout for subsequent work.
+
+If the copy completed but the initial build or tests failed, run `./install-linuxdata --update` from the original checkout. It fast-forwards the destination's `main` branch, rebuilds, reruns the tests and launches the app. It stops if the destination has local commits outside the source history or uncommitted tracked changes. Use `--update --build-only` to skip launch.
+
 ## Further work
 
 1. Validate named USB devices at multiple buffer sizes. Add automated loopback measurement, clearer dropout reporting and device recovery.

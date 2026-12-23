@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Build an Ubuntu 24.04 amd64 release from a clean, committed source tree.
+set -euo pipefail
+umask 022
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd "$root"
+if [[ $(dpkg --print-architecture) != amd64 || $(. /etc/os-release && echo "$ID-$VERSION_ID") != ubuntu-24.04 ]]; then
+    echo "This packaging target requires Ubuntu 24.04 amd64." >&2
+    exit 1
+fi
+if [[ -n $(git status --porcelain) ]]; then
+    echo "Commit or stash changes before packaging HEAD." >&2
+    exit 1
+fi
+commit=$(git rev-parse HEAD)
+export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$commit")
+out="$root/build-release"
+mkdir -p "$out"
+work=$(mktemp -d "$out/.stage.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+mkdir src
+git -C "$root" archive "$commit" | tar -xf - -C src
+cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$work=."
+cmake --build build --parallel "${FRETWORK_JOBS:-4}"
+ctest --test-dir build --output-on-failure
+DESTDIR="$work/debian/fretwork" cmake --install build --strip
+prefix=debian/fretwork/usr
+version=$("$prefix/bin/fretwork" --version)
+version=${version#Fretwork }
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]]
+base="fretwork-$version"
+dest="$out/v$version"
+if [[ -e "$dest" ]]; then
+    echo "Refusing to replace $dest" >&2
+    exit 1
+fi
+mkdir dist
+cat > "$prefix/share/doc/fretwork/copyright" <<'NOTICE'
+Fretwork
+Copyright (C) 2026 Fretwork contributors
+
+This program is free software. You can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version. It is distributed without warranty.
+See LICENSE and third_party/ in this directory for full terms and
+separate notices for the interfaces and pitch model.
+NOTICE
+find "$prefix" -type d -empty -delete
+printf 'Source: fretwork\n' > debian/control
+deps=$(dpkg-shlibdeps -O -e"$prefix/bin/fretwork")
+[[ "$deps" == shlibs:Depends=?* ]]
+mkdir debian/fretwork/DEBIAN
+cat > debian/fretwork/DEBIAN/control <<CONTROL
+Package: fretwork
+Version: ${version/-/\~}
+Architecture: amd64
+Section: sound
+Priority: optional
+Maintainer: Fretwork contributors <87946275+RiddhiRaj@users.noreply.github.com>
+Homepage: https://github.com/RiddhiRaj/Fretwork
+Installed-Size: $(du -sk "$prefix" | cut -f1)
+Depends: ${deps#shlibs:Depends=}
+Description: Multitrack guitar and vocal workstation
+ Record dry takes, edit a performance, adjust vocal pitch, automate
+ track effects and render stereo WAV or FLAC mixes.
+CONTROL
+dpkg-deb --build --root-owner-group debian/fretwork "dist/$base-ubuntu24.04-amd64.deb"
+tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
+    --transform="s,^usr,$base," -C debian/fretwork -cf - usr | gzip -n > "dist/$base-linux-x86_64.tar.gz"
+git -C "$root" archive --format=tar --prefix="$base/" "$commit" | gzip -n > "dist/$base-source.tar.gz"
+(cd dist && sha256sum *.deb *.tar.gz > SHA256SUMS && sha256sum --check SHA256SUMS)
+mv -T dist "$dest"
+echo "Packaged $commit in $dest"

@@ -1,4 +1,6 @@
 find_package(Qt5 REQUIRED COMPONENTS Test)
+add_test(NAME version COMMAND fretwork --version)
+set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "Fretwork ${FRETWORK_VERSION}")
 add_executable(ui_tests ui.cpp)
 target_link_libraries(ui_tests PRIVATE desktop Qt5::Test)
 add_test(NAME desktop COMMAND ui_tests)

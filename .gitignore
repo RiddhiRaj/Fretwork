@@ -1,4 +1,5 @@
 /build*/
+/.fretwork-local/
 /.cache/
 /.idea/
 *.user
