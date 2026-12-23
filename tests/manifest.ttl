@@ -1,0 +1,11 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+<urn:fretwork:gain> a lv2:Plugin ;
+    doap:name "Gain" ;
+    lv2:binary <gain_linux.so> ;
+    lv2:port [ a lv2:AudioPort, lv2:InputPort ; lv2:index 0 ; lv2:symbol "l" ; lv2:name "L" ] ,
+             [ a lv2:AudioPort, lv2:InputPort ; lv2:index 1 ; lv2:symbol "r" ; lv2:name "R" ] ,
+             [ a lv2:AudioPort, lv2:OutputPort ; lv2:index 2 ; lv2:symbol "lo" ; lv2:name "LO" ] ,
+             [ a lv2:AudioPort, lv2:OutputPort ; lv2:index 3 ; lv2:symbol "ro" ; lv2:name "RO" ] ,
+             [ a lv2:ControlPort, lv2:InputPort ; lv2:index 4 ; lv2:symbol "gain" ; lv2:name "Gain" ;
+               lv2:minimum 0.0 ; lv2:maximum 1.0 ; lv2:default 0.5 ] .
