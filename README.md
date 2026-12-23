@@ -62,6 +62,8 @@ The default session directory is `/mnt/linuxdata/Fretwork Sessions` when the dri
 
 To create an independent working repository under `/mnt/linuxdata/Fretwork`, run `./install-linuxdata` in a terminal with write access to the drive. It clones the committed `main` history, verifies the checkout, removes the local origin reference, builds, runs tests and launches the copy. It leaves the original directory alone and stops if the destination already exists. Use `--build-only` to skip launch. Use the new checkout for subsequent work.
 
+If the copy completed but the initial build or tests failed, run `./install-linuxdata --update` from the original checkout. It fast-forwards the destination's `main` branch, rebuilds, reruns the tests and launches the app. It stops if the destination has local commits outside the source history or uncommitted tracked changes. Use `--update --build-only` to skip launch.
+
 ## Plug-ins
 
 Choose **Add effect → Scan plug-ins** or **Choose file**. Each scan runs in a separate process with a timeout. Scanning still executes native code. Only scan trusted binaries. Loaded plug-ins share the application process and can crash it. When opening someone else's project, choose **No** at the external code prompt to retain those inserts as inactive placeholders.

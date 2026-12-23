@@ -3,24 +3,46 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 dest=${FRETWORK_DEST:-/mnt/linuxdata/Fretwork}
-if [[ -e "$dest" || -L "$dest" ]]; then
-    printf 'Existing path left untouched: %s\n' "$dest" >&2
-    exit 1
-fi
-if [[ ! -d "$(dirname -- "$dest")" || ! -w "$(dirname -- "$dest")" ]]; then
-    printf 'The destination parent must be mounted and writable: %s\n' "$(dirname -- "$dest")" >&2
-    exit 1
-fi
 expect=$(git -C "$root" rev-parse refs/heads/main)
 if [[ -n "$(git -C "$root" status --porcelain)" ]]; then
     printf 'Only committed history on main will be copied. Local edits remain in %s\n' "$root" >&2
 fi
-git clone --quiet --no-local --branch main -- "$root" "$dest"
+if [[ ${1:-} == --update ]]; then
+    shift
+    # An earlier build or test failure may have left a complete, usable clone.
+    # Never replace it or reset local changes to recover from that failure.
+    if [[ ! -d "$dest/.git" || ! -w "$dest" ||
+          "$(git -C "$dest" symbolic-ref -q HEAD)" != refs/heads/main ]]; then
+        printf 'Expected a writable checkout of main at %s\n' "$dest" >&2
+        exit 1
+    fi
+    current=$(git -C "$dest" rev-parse HEAD)
+    if ! git -C "$root" merge-base --is-ancestor "$current" "$expect" ||
+       ! git -C "$dest" diff --quiet HEAD --; then
+        printf 'Local commits or edits found. Left %s untouched.\n' "$dest" >&2
+        exit 1
+    fi
+    if [[ "$current" != "$expect" ]]; then
+        git -C "$dest" fetch --quiet --no-tags "$root" refs/heads/main
+        git -C "$dest" merge --ff-only "$expect"
+    fi
+else
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        printf 'Existing path left untouched: %s\n' "$dest" >&2
+        printf 'Use --update to fast-forward and retest an existing installation.\n' >&2
+        exit 1
+    fi
+    if [[ ! -d "$(dirname -- "$dest")" || ! -w "$(dirname -- "$dest")" ]]; then
+        printf 'The destination parent must be mounted and writable: %s\n' "$(dirname -- "$dest")" >&2
+        exit 1
+    fi
+    git clone --quiet --no-local --branch main -- "$root" "$dest"
+    git -C "$dest" remote remove origin
+fi
 if [[ "$(git -C "$dest" rev-parse HEAD)" != "$expect" ]]; then
     printf 'Source branch changed during copy. Check %s\n' "$dest" >&2
     exit 1
 fi
-git -C "$dest" remote remove origin
 git -C "$dest" fsck --full
 cmake -S "$dest" -B "$dest/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$dest/build" --parallel "${FRETWORK_JOBS:-4}"
