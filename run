@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ ! -x "$root/build/fretwork" ]]; then
+    cmake -S "$root" -B "$root/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$root/build" --target fretwork --parallel "${FRETWORK_JOBS:-4}"
+fi
+exec "$root/build/fretwork" "$@"

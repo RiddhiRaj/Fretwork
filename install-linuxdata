@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Create an independent working repository and run its tests before starting the app.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+dest=${FRETWORK_DEST:-/mnt/linuxdata/Fretwork}
+if [[ -e "$dest" || -L "$dest" ]]; then
+    printf 'Existing path left untouched: %s\n' "$dest" >&2
+    exit 1
+fi
+if [[ ! -d "$(dirname -- "$dest")" || ! -w "$(dirname -- "$dest")" ]]; then
+    printf 'The destination parent must be mounted and writable: %s\n' "$(dirname -- "$dest")" >&2
+    exit 1
+fi
+expect=$(git -C "$root" rev-parse refs/heads/main)
+if [[ -n "$(git -C "$root" status --porcelain)" ]]; then
+    printf 'Only committed history on main will be copied. Local edits remain in %s\n' "$root" >&2
+fi
+git clone --quiet --no-local --branch main -- "$root" "$dest"
+if [[ "$(git -C "$dest" rev-parse HEAD)" != "$expect" ]]; then
+    printf 'Source branch changed during copy. Check %s\n' "$dest" >&2
+    exit 1
+fi
+git -C "$dest" remote remove origin
+git -C "$dest" fsck --full
+cmake -S "$dest" -B "$dest/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$dest/build" --parallel "${FRETWORK_JOBS:-4}"
+ctest --test-dir "$dest/build" --output-on-failure
+printf 'Independent repository ready at %s\n' "$dest"
+if [[ ${1:-} != --build-only ]]; then
+    exec "$dest/run" "$@"
+fi
