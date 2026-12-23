@@ -16,6 +16,7 @@ constexpr int rate = 48000;
 constexpr int block = 512;
 constexpr int maxTracks = 96;
 constexpr int maxInputs = 8;
+constexpr int maxState = 8*1024*1024;
 constexpr Frame maxTime = Frame{rate} * 60 * 60 * 12;
 constexpr float pi = 3.14159265358979323846f;
 constexpr int peakStep = 128;
@@ -62,6 +63,7 @@ struct Plugin {
     virtual void process(float* l,float* r,int n,std::span<const float> values,const Context& context)=0;
     virtual void reset(){}
     virtual void idle(){}
+    virtual QByteArray state(){return {};}
 };
 struct Descriptor {
     QString format, path, id, name;
@@ -72,6 +74,7 @@ struct Slot {
     std::shared_ptr<Plugin> unit;
     std::vector<float> values;
     bool bypass=false;
+    QByteArray state;
 };
 enum class Voice { Audio, Keys, Bass, Kit };
 struct Track {
@@ -112,10 +115,10 @@ std::vector<Descriptor> scanFile(const QString&);
 std::vector<Descriptor> scanLV2();
 std::vector<Descriptor> scanVst(const QString&);
 std::vector<Descriptor> scanClap(const QString&);
-std::shared_ptr<Plugin> makeVst(const Descriptor&);
-std::shared_ptr<Plugin> makeClap(const Descriptor&);
+std::shared_ptr<Plugin> makeVst(const Descriptor&,const QByteArray&);
+std::shared_ptr<Plugin> makeClap(const Descriptor&,const QByteArray&);
 std::shared_ptr<Plugin> makeBuiltin(const QString&);
-Slot load(const Descriptor&);
+Slot load(const Descriptor&,const QByteArray& state={});
 QStringList pluginFiles(const QStringList& extra={});
 class Recorder;
 struct Meters{
@@ -183,6 +186,7 @@ public:
     void resume(){parked=false;}
     void seek(Frame f){target=position=std::clamp(f,Frame(0),maxTime);}
     void startTake(Recorder&);
+    void captureState(Project&);
     void stopTake();
     void process(const Input* in,Stereo* out,int frames);
 };

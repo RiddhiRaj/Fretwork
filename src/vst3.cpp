@@ -5,6 +5,7 @@
 #include <pluginterfaces/vst/ivsthostapplication.h>
 #include <pluginterfaces/vst/ivstparameterchanges.h>
 #include <map>
+#include <pluginterfaces/base/ibstream.h>
 
 namespace fw {
 namespace {
@@ -21,6 +22,39 @@ template<class Interface,const char* iid> struct Borrowed:Interface {
     }
     uint32 addRef()override{return 2;}
     uint32 release()override{return 1;}
+};
+struct StateStream:Borrowed<IBStream,IBStream_iid>{
+    QByteArray data;
+    int32 cursor=0;
+    bool overflow=false;
+    tresult read(void* buffer,int32 size,int32* count)override{
+        if(size<0||!buffer)return kInvalidArgument;
+        auto n=std::min(size,std::max(0,data.size()-cursor));
+        if(count)*count=n;
+        if(!n)return size?kResultFalse:kResultOk;
+        std::memcpy(buffer,data.constData()+cursor,n);cursor+=n;
+        return kResultOk;
+    }
+    tresult write(void* buffer,int32 size,int32* count)override{
+        if(count)*count=0;
+        if(size<0||!buffer)return kInvalidArgument;
+        if(size>maxState-cursor){overflow=true;return kResultFalse;}
+        if(cursor+size>data.size())data.append(QByteArray(cursor+size-data.size(),0));
+        std::memcpy(data.data()+cursor,buffer,size);cursor+=size;
+        if(count)*count=size;
+        return kResultOk;
+    }
+    tresult seek(int64 pos,int32 mode,int64* result)override{
+        if(mode<0||mode>2||pos>maxState||pos< -maxState)return kInvalidArgument;
+        auto next=pos+(mode==kIBSeekCur?cursor:mode==kIBSeekEnd?data.size():0);
+        if(next<0||next>maxState)return kInvalidArgument;
+        cursor=int32(next);if(result)*result=cursor;
+        return kResultOk;
+    }
+    tresult tell(int64* result)override{
+        if(!result)return kInvalidArgument;
+        *result=cursor;return kResultOk;
+    }
 };
 struct Host:Borrowed<IHostApplication,IHostApplication_iid>{
     tresult getName(String128 dest)override{std::copy_n(u"Fretwork",9,dest);return kResultOk;}
@@ -102,7 +136,14 @@ struct Vst final:Plugin {
     Events events;
     std::vector<ParamID> ids;
     std::vector<float> last;
-    void init(const Descriptor& d){
+    IConnectionPoint *fromComponent=nullptr,*fromController=nullptr;
+    QByteArray state()override{
+        StateStream stream;
+        auto result=component->getState(&stream);
+        if(stream.overflow)fail(name+" state exceeds 8 MiB");
+        return result==kResultOk?stream.data:QByteArray{};
+    }
+    void init(const Descriptor& d,const QByteArray& state){
         name=d.name;
         module=acquire(d.path);
         auto* factory=module->factory;
@@ -122,8 +163,24 @@ struct Vst final:Plugin {
                 separate=true;
             }
         }
+        if(controller)controller->setComponentHandler(&handler);
+        if(separate){
+            component->queryInterface(IConnectionPoint_iid,reinterpret_cast<void**>(&fromComponent));
+            controller->queryInterface(IConnectionPoint_iid,reinterpret_cast<void**>(&fromController));
+            if(fromComponent&&fromController){
+                fromComponent->connect(fromController);
+                fromController->connect(fromComponent);
+            }
+        }
+        StateStream stream;
+        if(!state.isEmpty()){
+            stream.data=state;
+            if(component->setState(&stream)!=kResultOk)fail("Could not restore VST3 state");
+        }else if(separate)stream.data=this->state();
         if(controller){
-            controller->setComponentHandler(&handler);
+            if(!stream.data.isEmpty()){
+                stream.cursor=0;controller->setComponentState(&stream);
+            }
             int count=std::min(controller->getParameterCount(),65536);
             for(int i=0;i<count;++i){
                 ParameterInfo info{};
@@ -154,6 +211,12 @@ struct Vst final:Plugin {
     ~Vst()override{
         if(started)processor->setProcessing(false);
         if(active)component->setActive(false);
+        if(fromComponent&&fromController){
+            fromComponent->disconnect(fromController);
+            fromController->disconnect(fromComponent);
+        }
+        if(fromComponent)fromComponent->release();
+        if(fromController)fromController->release();
         if(controller){
             controller->setComponentHandler(nullptr);
             if(separate)controller->terminate();
@@ -205,8 +268,8 @@ std::vector<Descriptor> scanVst(const QString& file){
     }
     return result;
 }
-std::shared_ptr<Plugin> makeVst(const Descriptor& d){
+std::shared_ptr<Plugin> makeVst(const Descriptor& d,const QByteArray& state){
     auto unit=std::make_shared<Vst>();
-    unit->init(d);return unit;
+    unit->init(d,state);return unit;
 }
 } // namespace fw

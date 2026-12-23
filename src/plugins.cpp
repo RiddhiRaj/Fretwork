@@ -235,11 +235,11 @@ QStringList pluginFiles(const QStringList& extra){
     }
     return found.values();
 }
-Slot load(const Descriptor& d){
-    Slot s;s.desc=d;
+Slot load(const Descriptor& d,const QByteArray& state){
+    Slot s;s.desc=d;s.state=state;
     if(d.native())s.unit=makeBuiltin(d.id);
-    else if(d.format=="VST3")s.unit=makeVst(d);
-    else if(d.format=="CLAP")s.unit=makeClap(d);
+    else if(d.format=="VST3")s.unit=makeVst(d,state);
+    else if(d.format=="CLAP")s.unit=makeClap(d,state);
     else if(d.format=="LV2")s.unit=std::make_shared<Lv2>(d);
     else if(d.format=="LADSPA")s.unit=std::make_shared<Ladspa>(d);
 #ifdef FW_LEGACY_VST

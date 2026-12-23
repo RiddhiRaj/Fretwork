@@ -2,6 +2,7 @@
 #include <pluginterfaces/vst/ivsteditcontroller.h>
 #include <pluginterfaces/vst/ivstparameterchanges.h>
 #include <cstring>
+#include <pluginterfaces/base/ibstream.h>
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
@@ -27,8 +28,11 @@ struct Gain final:IComponent,IAudioProcessor,IEditController{
     tresult getRoutingInfo(RoutingInfo&,RoutingInfo&)override{return kNotImplemented;}
     tresult activateBus(MediaType,BusDirection,int32,TBool)override{return kResultOk;}
     tresult setActive(TBool)override{return kResultOk;}
-    tresult setState(IBStream*)override{return kNotImplemented;}
-    tresult getState(IBStream*)override{return kNotImplemented;}
+    tresult setState(IBStream* s)override{
+        int32 n=0;
+        return s->read(&gain,sizeof gain,&n)==kResultOk&&n==sizeof gain?kResultOk:kResultFalse;
+    }
+    tresult getState(IBStream* s)override{return s->write(&gain,sizeof gain);}
     tresult setComponentState(IBStream*)override{return kNotImplemented;}
     int32 getParameterCount()override{return 1;}
     tresult getParameterInfo(int32,ParameterInfo& p)override{

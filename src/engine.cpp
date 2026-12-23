@@ -177,6 +177,17 @@ void Engine::park(){
     parked.store(true);
     while(reading.load())std::this_thread::yield();
 }
+void Engine::captureState(Project& p){
+    park();
+    try{
+        for(auto& track:p.tracks)for(auto& slot:track.rack){
+            if(!slot.unit||slot.desc.native())continue;
+            auto blob=slot.unit->state();
+            if(!blob.isEmpty())slot.state=std::move(blob);
+        }
+    }catch(...){resume();throw;}
+    resume();
+}
 void Engine::startTake(Recorder& take){
     park(); seek(take.start); sink=&take; playing=true;resume();
 }

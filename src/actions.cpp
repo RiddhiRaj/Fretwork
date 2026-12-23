@@ -206,6 +206,7 @@ bool Window::save(bool as){
     }
     try{
         Project saved=p;saved.name=QFileInfo(file).completeBaseName();
+        engine.captureState(saved);
         writeProject(saved,file);
         p.name=saved.name;isDemo=false;path=file;dirty=false;refresh(false);message("Saved    ·    "+path);
         return true;

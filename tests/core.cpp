@@ -148,6 +148,8 @@ static void plugins(const QStringList& args,const QTemporaryDir& dir){
             Stereo out[block];render(p,100,block,nullptr,out,true,false,true);
             CHECK(near(out[0].l,.02f*val)&&near(out[100].r,-.02f*val));
         }
+        Engine engine;engine.captureState(p);
+        if(d.format=="CLAP"||d.format=="VST3")CHECK(slot.state.size()==sizeof(float));
         slot.values[0]=.32f;
         QString file=dir.filePath("fx.fret");
         writeProject(p,file);
@@ -158,6 +160,7 @@ static void plugins(const QStringList& args,const QTemporaryDir& dir){
         auto loaded=readProject(file,true,warnings);
         CHECK(warnings.empty()&&loaded.tracks[0].rack[0].unit);
         CHECK(near(loaded.tracks[0].rack[0].values[0],.32f));
+        CHECK(loaded.tracks[0].rack[0].unit->state()==slot.state);
     }
 #ifdef FW_LEGACY_VST
     CHECK(formats.count("VST2")==1);

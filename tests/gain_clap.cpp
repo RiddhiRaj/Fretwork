@@ -3,6 +3,7 @@
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/params.h>
 #include <cstring>
+#include <clap/ext/state.h>
 namespace {
 const clap_plugin_descriptor_t desc{CLAP_VERSION,"org.fretwork.test","Gain","Fretwork","","","","1","",nullptr};
 const clap_plugin_audio_ports_t audio{
@@ -16,6 +17,10 @@ const clap_plugin_params_t params{
     },
     [](const clap_plugin_t*,clap_id,double* v){*v=.5;return true;},nullptr,nullptr,nullptr
 };
+const clap_plugin_state_t state{
+    [](const clap_plugin_t* p,const clap_ostream_t* out){return out->write(out,p->plugin_data,sizeof(float))==sizeof(float);},
+    [](const clap_plugin_t* p,const clap_istream_t* in){return in->read(in,p->plugin_data,sizeof(float))==sizeof(float);}
+};
 const clap_plugin_t* create(const clap_plugin_factory_t*,const clap_host_t*,const char*){
     auto* p=new clap_plugin_t{};
     p->desc=&desc;p->plugin_data=new float(.5f);
@@ -28,6 +33,7 @@ const clap_plugin_t* create(const clap_plugin_factory_t*,const clap_host_t*,cons
     p->reset=[](const clap_plugin_t*){};
     p->get_extension=[](const clap_plugin_t*,const char* id)->const void*{
         if(!std::strcmp(id,CLAP_EXT_AUDIO_PORTS))return &audio;
+        if(!std::strcmp(id,CLAP_EXT_STATE))return &state;
         if(!std::strcmp(id,CLAP_EXT_PARAMS))return &params;
         return nullptr;
     };

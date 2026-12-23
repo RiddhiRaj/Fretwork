@@ -162,7 +162,7 @@ void writeProject(const Project& p,const QString& path){
             Array values;
             for(float v:s.values)values.append(v);
             rack.append(Obj{{"format",s.desc.format},{"path",s.desc.path},{"id",s.desc.id},
-             {"name",s.desc.name},{"bypass",s.bypass},{"values",values}});
+             {"name",s.desc.name},{"state",QString::fromLatin1(s.state.toBase64())},{"bypass",s.bypass},{"values",values}});
         }
         tracks.append(Obj{{"name",t.name},{"voice",int(t.voice)},{"color",t.color},{"input",t.input},
               {"mute",t.mute},{"solo",t.solo},{"db",t.db},{"pan",t.pan},{"rack",rack},{"clips",clips}});
@@ -170,7 +170,8 @@ void writeProject(const Project& p,const QString& path){
     Obj doc{{"fretwork",1},{"rate",rate},{"name",p.name},{"tempo",p.tempo},{"master",p.master},
             {"loop",p.loop},{"click",p.click},{"left",double(p.left)},{"right",double(p.right)},{"tracks",tracks}};
     AtomicOutput out(path);
-    QByteArray bytes=QJsonDocument(doc).toJson();
+    QByteArray bytes=QJsonDocument(doc).toJson(QJsonDocument::Compact);
+    if(bytes.size()>32*1024*1024)fail("Session manifest exceeds 32 MiB");
     if(!out.open(QIODevice::WriteOnly)||out.write(bytes)!=bytes.size()||!out.commit())fail(out.errorString());
 }
 Project readProject(const QString& path,bool trusted,QStringList& warnings){
@@ -230,9 +231,11 @@ Project readProject(const QString& path,bool trusted,QStringList& warnings){
             auto so=sv.toObject();
             Descriptor d{so["format"].toString(),so["path"].toString(),so["id"].toString(),so["name"].toString()};
             Slot s;s.desc=d;
+            s.state=QByteArray::fromBase64(so["state"].toString().toLatin1());
+            if(s.state.size()>maxState)fail("Plug-in state exceeds 8 MiB");
             try{
                 if(!trusted&&!d.native())fail("Skipped in safe mode");
-                s=load(d);
+                s=load(d,s.state);
             }catch(const std::exception& e){warnings<<d.name+" — "+e.what();}
             int i=0;
             for(auto v:so["values"].toArray()){

@@ -5,6 +5,7 @@
 #include <clap/ext/params.h>
 #include <clap/ext/note-ports.h>
 #include <map>
+#include <clap/ext/state.h>
 namespace fw {
 namespace {
 struct Module{
@@ -43,11 +44,37 @@ struct Clap final:Plugin{
     std::array<clap_event_midi_t,256> bytes;
     std::vector<const clap_event_header_t*> events;
     uint32_t count=0;
-    void init(const Descriptor& d){
+    const clap_plugin_state_t* persistence=nullptr;
+    QByteArray state()override{
+        if(!persistence)return {};
+        QByteArray blob;
+        clap_ostream_t out{&blob,[](const clap_ostream_t* stream,const void* ptr,uint64_t len)->int64_t{
+            auto& data=*static_cast<QByteArray*>(stream->ctx);
+            if(len>uint64_t(maxState-data.size()))return -1;
+            data.append(static_cast<const char*>(ptr),int(len));
+            return int64_t(len);
+        }};
+        if(!persistence->save(plug,&out))fail(name+" could not save its CLAP state");
+        return blob;
+    }
+    void init(const Descriptor& d,const QByteArray& state){
         name=d.name;
         module=acquire(d.path);auto factory=module->factory;
         plug=factory->create_plugin(factory,&host,d.id.toUtf8());
         if(!plug||!plug->init(plug))fail("CLAP plug-in initialization failed");
+        persistence=static_cast<const clap_plugin_state_t*>(plug->get_extension(plug,CLAP_EXT_STATE));
+        if(!state.isEmpty()){
+            struct Reader{const QByteArray& bytes;int pos=0;};
+            Reader rd{state};
+            clap_istream_t in{&rd,[](const clap_istream_t* stream,void* ptr,uint64_t len)->int64_t{
+                auto& r=*static_cast<Reader*>(stream->ctx);
+                auto n=std::min<uint64_t>(len,r.bytes.size()-r.pos);
+                if(n)std::memcpy(ptr,r.bytes.constData()+r.pos,n);
+                r.pos+=int(n);
+                return int64_t(n);
+            }};
+            if(!persistence||!persistence->load(plug,&in))fail("Could not restore CLAP state");
+        }
         auto audio=static_cast<const clap_plugin_audio_ports_t*>(plug->get_extension(plug,CLAP_EXT_AUDIO_PORTS));
         if(!audio)fail("No audio ports");
         auto channels=[&](bool input){
@@ -138,7 +165,7 @@ std::vector<Descriptor> scanClap(const QString& file){
     }
     return list;
 }
-std::shared_ptr<Plugin> makeClap(const Descriptor& d){
-    auto unit=std::make_shared<Clap>();unit->init(d);return unit;
+std::shared_ptr<Plugin> makeClap(const Descriptor& d,const QByteArray& state){
+    auto unit=std::make_shared<Clap>();unit->init(d,state);return unit;
 }
 } // namespace fw
