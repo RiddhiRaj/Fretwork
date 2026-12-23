@@ -112,6 +112,7 @@ class Window:public QMainWindow {
     void removeClip();
     void splitClipHere();
     void configure();
+    void tune();
     void togglePlay();
     void stop(bool rewind=false);
     void recording();

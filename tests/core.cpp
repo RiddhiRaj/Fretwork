@@ -73,6 +73,23 @@ static void recording(const QTemporaryDir& dir){
     try{Recorder duplicate(take.path,0,0);}catch(...){threw=true;}
     CHECK(threw);
 }
+static void tuning(){
+    Tuner tuner;
+    tuner.listen(1);
+    Input input[4800]{};
+    for(float hz:{82.407f,110.f,146.83f,196.f,246.94f,329.63f,440.f}){
+        for(int i=0;i<4800;++i)input[i][1]=.25f*std::sin(i*2*pi*hz/rate)+.07f*std::sin(i*4*pi*hz/rate);
+        tuner.send(input,4800);
+        float detected=tuner.frequency();
+        CHECK(std::abs(1200*std::log2(detected/hz))<2);
+    }
+    tuner.listen(0);
+    tuner.send(input,4800);CHECK(tuner.frequency()==0);
+    Project p;p.tracks[0].voice=Voice::Bass;
+    Clip c;c.start=rate;c.length=rate;c.notes.push_back({12000,6000,50,.7f});p.tracks[0].clips.push_back(c);
+    p.setTempo(60);CHECK(p.tracks[0].clips[0].start==2*rate);
+    CHECK(p.tracks[0].clips[0].notes[0].length==12000);
+}
 static void files(const QTemporaryDir& dir){
     const QString file=dir.filePath("session.fret");
     auto p=demo();
@@ -151,7 +168,7 @@ int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
     try{
         QTemporaryDir dir;CHECK(dir.isValid());
-        mixing();recording(dir);files(dir);plugins(app.arguments(),dir);
+        mixing();tuning();recording(dir);files(dir);plugins(app.arguments(),dir);
     }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
     return 0;
 }

@@ -96,6 +96,7 @@ struct Project {
     Frame beat() const{return std::llround(60.*rate/tempo);}
     Frame bar() const{return beat()*4;}
     Frame end() const;
+    void setTempo(int bpm);
 };
 struct Selection { int track=0,clip=-1; };
 void splitClip(Track&,int index,Frame cut);
@@ -125,32 +126,6 @@ void render(const Project&,Frame pos,int n,const Input* in,Stereo* output,
             bool playing,bool click,bool restart,Meters* meters=nullptr);
 void resetPlugins(const Project&);
 
-// One publisher on the application thread, one reader in the output callback.
-// Retire old sessions and their last plug-in references only on the application thread.
-class Engine{
-    std::unique_ptr<Project> current;
-    std::vector<std::unique_ptr<Project>> retired;
-    std::atomic<Project*> live{nullptr};
-    std::atomic<bool> reading{false}, parked{false};
-    std::atomic<Frame> target{-1};
-    std::atomic<Recorder*> sink{nullptr};
-    Frame cursor=0;
-    bool running=false;
-public:
-    Meters meters;
-    std::atomic<Frame> position{0};
-    std::atomic<bool> playing{false};
-    std::atomic<int> loadPermille{0};
-    void publish(const Project&);
-    void collect();
-    void park();
-    void resume(){parked=false;}
-    void seek(Frame f){target=position=std::clamp(f,Frame(0),maxTime);}
-    void startTake(Recorder&);
-    void stopTake();
-    void process(const Input* in,Stereo* out,int frames);
-};
-
 template<class T,size_t capacity> class Ring {
     static_assert((capacity & (capacity-1))==0);
     std::vector<T> data=std::vector<T>(capacity);
@@ -172,6 +147,46 @@ public:
     size_t size()const{return head.load()-tail.load();}
     void clear(){head=tail=0;}
 };
+// Single-note detector. Only the decimator runs in the audio callback.
+class Tuner {
+    Ring<float,8192> samples;
+    std::atomic<int> channel{-2};
+    int count=0;
+    float sum=0;
+public:
+    void listen(int input);
+    void stop(){channel=-2;}
+    void send(const Input* in,int n);
+    float frequency();
+};
+
+// One publisher on the application thread, one reader in the output callback.
+// Retire old sessions and their last plug-in references only on the application thread.
+class Engine{
+    std::unique_ptr<Project> current;
+    std::vector<std::unique_ptr<Project>> retired;
+    std::atomic<Project*> live{nullptr};
+    std::atomic<bool> reading{false}, parked{false};
+    std::atomic<Frame> target{-1};
+    std::atomic<Recorder*> sink{nullptr};
+    Frame cursor=0;
+    bool running=false;
+public:
+    Meters meters;
+    Tuner tuner;
+    std::atomic<Frame> position{0};
+    std::atomic<bool> playing{false};
+    std::atomic<int> loadPermille{0};
+    void publish(const Project&);
+    void collect();
+    void park();
+    void resume(){parked=false;}
+    void seek(Frame f){target=position=std::clamp(f,Frame(0),maxTime);}
+    void startTake(Recorder&);
+    void stopTake();
+    void process(const Input* in,Stereo* out,int frames);
+};
+
 class Recorder{
     struct Writer;
     Ring<Stereo,262144> ring;

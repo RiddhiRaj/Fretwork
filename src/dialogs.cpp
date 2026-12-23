@@ -172,3 +172,43 @@ void Window::insert(){
     });
 }
 } // namespace fw
+namespace fw {
+void Window::tune(){
+    if(take)return;
+    if(!device.captureActive())configure();
+    if(!device.captureActive())return;
+    int channel=track().input;
+    if((channel==-1?2:channel+1)>config.channels){error("Choose an enabled input channel first.");return;}
+    QDialog dialog(this);dialog.setWindowTitle("Guitar tuner");dialog.setMinimumWidth(420);
+    auto box=new QVBoxLayout(&dialog);box->setContentsMargins(28,22,28,22);box->setSpacing(15);
+    auto title=new QLabel((channel<0?QString("Inputs 1 + 2"):QString("Input %1").arg(channel+1))+"    /    A4 = 440 Hz");
+    auto note=new QLabel("—");
+    auto status=new QLabel("Play a single string");
+    auto meter=new QSlider(Qt::Horizontal);meter->setRange(-50,50);meter->setValue(0);
+    meter->setAttribute(Qt::WA_TransparentForMouseEvents);meter->setFocusPolicy(Qt::NoFocus);
+    for(auto* label:{title,note,status})label->setAlignment(Qt::AlignCenter);
+    box->addWidget(title);box->addWidget(note);box->addWidget(meter);box->addWidget(status);
+    auto close=new QPushButton("Close");box->addWidget(close);
+    connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);
+    QTimer update;
+    note->setStyleSheet("font-size:52px;font-weight:bold;");
+    connect(&update,&QTimer::timeout,&dialog,[&]{
+        float f=engine.tuner.frequency();
+        if(f<0)return;
+        if(f==0){
+            meter->setValue(0);note->setText("—");status->setText("Play a single string");return;
+        }
+        double key=69+12*std::log2(f/440.);
+        int nearest=qRound(key),cents=qRound((key-nearest)*100);
+        const QStringList names={"C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"};
+        note->setText(names[nearest%12]+QString::number(nearest/12-1));
+        meter->setValue(cents);
+        QString hint=std::abs(cents)<=4?"In tune":(cents<0?"Flat":"Sharp");
+        note->setStyleSheet("font-size:52px;font-weight:bold;color:"+QString(std::abs(cents)<=4?"#5ee4bf":"#ffbb71"));
+        status->setText(QString("%1 Hz    /    %2 cents    /    %3").arg(f,0,'f',1).arg(cents).arg(hint));
+    });
+    engine.tuner.listen(channel);update.start(110);
+    dialog.exec();
+    engine.tuner.stop();
+}
+} // namespace fw

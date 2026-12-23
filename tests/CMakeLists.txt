@@ -23,3 +23,5 @@ add_test(NAME engine COMMAND core_tests $<TARGET_FILE:gain_vst> $<TARGET_FILE:ga
 set_tests_properties(engine PROPERTIES ENVIRONMENT "LV2_PATH=${test_lv2}" TIMEOUT 30)
 add_test(NAME probe COMMAND fretwork --probe $<TARGET_FILE:gain_vst>)
 set_tests_properties(probe PROPERTIES PASS_REGULAR_EXPRESSION "VST3.*Gain")
+add_executable(fretwork_benchmark benchmark.cpp)
+target_link_libraries(fretwork_benchmark PRIVATE studio)

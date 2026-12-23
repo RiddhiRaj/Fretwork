@@ -215,7 +215,7 @@ void Window::build(){
     tempo=new QSpinBox;tempo->setRange(30,300);tempo->setKeyboardTracking(false);
     tempo->setObjectName("tempo");tempo->setFixedWidth(73);tempo->setAlignment(Qt::AlignCenter);
     connect(tempo,qOverload<int>(&QSpinBox::valueChanged),this,[this](int v){
-        remember();p.tempo=v;modified();});
+        remember();p.setTempo(v);modified();});
     top->addWidget(tempo);top->addWidget(label("BPM","dim"));top->addStretch();
     auto levels=new QVBoxLayout;levels->setSpacing(3);
     meter=new Meter(left,right);levels->addWidget(meter);
@@ -237,6 +237,7 @@ void Window::build(){
     bar->addWidget(tool("redo","Redo   Ctrl+Shift+Z",[this]{history(true);}));
     bar->addWidget(tool("cut","Split selected clip at playhead   S",[this]{splitClipHere();}));
     bar->addWidget(button("Import",[this]{importAudio();}));
+    bar->addWidget(button("Tuner",[this]{tune();}));
     bar->addStretch();bar->addWidget(label("SNAP","dim"));
     auto quant=new QComboBox;quant->addItems({"Off","1 bar","1/4","1/8","1/16","1/32"});quant->setCurrentIndex(3);
     quant->setFixedWidth(84);bar->addWidget(quant);
@@ -291,6 +292,7 @@ void Window::menus(){
     tr->addAction("Record",this,&Window::recording,QKeySequence("R"));
     tr->addAction("Loop",loop,&QToolButton::click,QKeySequence("L"));
     tr->addAction("Metronome",click,&QToolButton::click,QKeySequence("K"));
+    tr->addAction("Guitar tuner",this,&Window::tune,QKeySequence("T"));
     tr->addAction("Audio setup…",this,&Window::configure,QKeySequence("Ctrl+,"));
     menuBar()->addMenu("&Help")->addAction("Quick start",this,[this]{
         QMessageBox::information(this,"Fretwork  0.1","Space   Play / pause      Esc   Stop      Home   Rewind\nR   Record      K   Metronome      L   Loop\n\nChoose Audio to enable an input. Use headphones for software monitoring. Arm one track with R, then press the record button. Dry takes are stored in\n"+sessionsDir()+"\n\nDrag files in, drag clips to move, or drag an edge to trim. Right-click clips and tracks for more. Shift-drag the ruler for a loop. Ctrl-scroll to zoom.\n\nDouble-click an instrument lane to create a note pattern. Click notes to toggle. Scroll the keyboard for more pitches.");

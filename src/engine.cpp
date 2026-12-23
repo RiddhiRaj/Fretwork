@@ -85,6 +85,21 @@ Frame Project::end()const{
     for(auto& t:tracks)for(auto& c:t.clips)last=std::max(last,c.end());
     return last;
 }
+void Project::setTempo(int bpm){
+    Frame old=beat();
+    tempo=std::clamp(bpm,30,300);
+    auto adjust=[&](Frame time){return std::min<Frame>(maxTime,std::llround(double(time)*beat()/old));};
+    left=std::min(maxTime-1,adjust(left));right=std::max(left+1,adjust(right));
+    for(auto& t:tracks)for(auto& c:t.clips){
+        if(c.sample)continue;
+        c.start=std::min(maxTime-1,adjust(c.start));
+        c.length=std::clamp(adjust(c.length),Frame(1),maxTime-c.start);
+        c.offset=adjust(c.offset);
+        for(auto& note:c.notes){
+            note.start=adjust(note.start);note.length=std::max(Frame(1),adjust(note.length));
+        }
+    }
+}
 void splitClip(Track& t,int index,Frame at){
     Clip& c=t.clips.at(index);
     if(at<=c.start||at>=c.end())return;
@@ -195,6 +210,7 @@ void Engine::process(const Input* in,Stereo* out,int frames){
         }
         if(restart)resetPlugins(p);
         const auto* input=in?in+done:nullptr;
+        if(input)tuner.send(input,n);
         if(take&&play&&input)take->capture(p.tracks[take->track],input,n);
         render(p,cursor,n,input,out+done,play,p.click,restart,&meters);
         if(play)cursor+=n;
