@@ -92,7 +92,7 @@ struct Handler : Borrowed<IComponentHandler, IComponentHandler_iid> {
     tresult endEdit(ParamID) override { return kResultOk; }
     tresult restartComponent(int32) override { return kNotImplemented; }
 };
-struct Queue : Borrowed<IParamValueQueue, IParamValueQueue_iid> {
+struct Queue final : Borrowed<IParamValueQueue, IParamValueQueue_iid> {
     ParamID id = 0;
     ParamValue value = 0;
     ParamID getParameterId() override { return id; }

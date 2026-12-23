@@ -17,7 +17,7 @@ std::shared_ptr<Sample> strings(Frame beat, int section) {
                 int width = int(rate / hz - .5f);
                 std::vector<float> line(width);
                 for (float& v : line)
-                    v = float(rng()) / rng.max() - .5f;
+                    v = float(rng()) / float(rng.max()) - .5f;
                 Frame start = beat * (8 * bar + eighth) / 2 + j * 332;
                 const Frame length = std::min(Frame(sample->audio.size()) - start,
                                               (eighth == 0 ? beat * 2 : beat * 3 / 4));
