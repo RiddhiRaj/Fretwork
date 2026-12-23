@@ -3,6 +3,7 @@
 #include <QMainWindow>
 #include <QColor>
 #include <QIcon>
+#include <QPixmap>
 #include <QTimer>
 class QScrollBar;
 class QPushButton;
@@ -25,6 +26,10 @@ class Arrangement:public QWidget{
     Frame anchor=0;
     Clip original;
     bool changed=false;
+    QPixmap background;
+    bool invalid=true;
+    int previous=-20;
+    void drawBackground(QPainter&);
     int x(Frame)const;
     Frame frameAt(int x,bool snap=true)const;
     int trackAt(int y)const;
@@ -40,6 +45,7 @@ public:
     double scale=38;
     explicit Arrangement(Window&);
     void ranges();
+    void tick();
     void fit();
     void zoom(double factor,int focal=-1);
     void follow();

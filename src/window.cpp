@@ -171,7 +171,7 @@ public:
 };
 } // namespace
 Window::Window(bool demo,QString file){
-    resize(1380,910);setMinimumSize(1030,650);setAcceptDrops(true);setWindowIcon(symbol("logo",color(0)));
+    resize(QSize(1380,910).boundedTo(QGuiApplication::primaryScreen()->availableSize()-QSize(24,52)));setMinimumSize(1030,650);setAcceptDrops(true);setWindowIcon(symbol("logo",color(0)));
     build();menus();
     replace(demo?fw::demo():Project(),{},demo);
     QSettings s;
@@ -181,7 +181,7 @@ Window::Window(bool demo,QString file){
     try{device.open(config);}
     catch(const std::exception& e){message("Audio offline  ·  "+QString::fromUtf8(e.what()));}
     if(!file.isEmpty())QTimer::singleShot(0,this,[this,file]{open(file);});
-    connect(&timer,&QTimer::timeout,this,[this]{pulse();});timer.start(33);
+    connect(&timer,&QTimer::timeout,this,[this]{pulse();});timer.start(16);
 }
 Window::~Window(){
     timer.stop();device.close();engine.stopTake();
@@ -434,14 +434,16 @@ void Window::rack(){
 }
 void Window::pulse(){
     engine.collect();++tick;
+    int interval=(engine.playing||left||right||input)?16:70;
+    if(timer.interval()!=interval)timer.setInterval(interval);
     for(auto& t:p.tracks)for(auto& s:t.rack)if(s.unit)s.unit->idle();
-    auto decay=[](float& v,std::atomic<float>& src){v=std::max(v*.88f,src.exchange(0));if(v<.0001f)v=0;};
+    auto decay=[](float& v,std::atomic<float>& src){v=std::max(v*.94f,src.exchange(0));if(v<.0001f)v=0;};
     bool moving=engine.playing||left||right||input;
     for(size_t i=0;i<p.tracks.size();++i){decay(peaks[i],engine.meters.tracks[i]);moving|=peaks[i]>0;}
     decay(left,engine.meters.left);decay(right,engine.meters.right);decay(input,engine.meters.input);
     if(moving||input)meter->update();
     if(engine.playing)view->follow();
-    if(moving){view->update();if(roll)roll->update();}
+    if(moving){view->tick();if(roll)roll->update();}
     auto f=engine.position.load(),beat=p.beat();
     counter->setText(clockText(f));
     musical->setText(QString("%1 . %2 . %3").arg(f/beat/4+1,3,10,QChar('0')).arg(f/beat%4+1).arg((f%beat)*100/beat,2,10,QChar('0')));

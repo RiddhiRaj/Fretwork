@@ -11,7 +11,7 @@ struct WindowTest{
         QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,dir.path());
         QSettings().setValue("driver","dummy");
         Window w;
-        w.show();w.activateWindow();QTest::qWait(280);
+        w.resize(1380,910);w.show();w.activateWindow();QTest::qWait(280);
         CHECK(w.grab().save("session.png"));
         CHECK(w.device.active());
         CHECK(!w.device.captureActive());

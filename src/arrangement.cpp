@@ -34,9 +34,9 @@ QString clockText(Frame f){
             .arg(f%rate*1000/rate,3,10,QChar('0'));
 }
 Arrangement::Arrangement(Window& win):w(win){
-    setMouseTracking(true);setMinimumHeight(130);
+    setMouseTracking(true);setMinimumHeight(130);setAttribute(Qt::WA_OpaquePaintEvent);
     horizontal=new QScrollBar(Qt::Horizontal,this);vertical=new QScrollBar(Qt::Vertical,this);
-    for(auto* scroll:{horizontal,vertical})connect(scroll,&QScrollBar::valueChanged,this,[this]{update();});
+    for(auto* scroll:{horizontal,vertical})connect(scroll,&QScrollBar::valueChanged,this,[this]{invalid=true;update();});
 }
 int Arrangement::x(Frame frame)const{
     return sidebar+int(std::round(double(frame)/w.p.beat()*scale))-horizontal->value();
@@ -52,6 +52,7 @@ void Arrangement::resizeEvent(QResizeEvent*){
     vertical->setGeometry(width()-10,ruler,10,height()-ruler-10);ranges();
 }
 void Arrangement::ranges(){
+    invalid=true;
     Frame end=std::max({w.p.end()+w.p.bar()*4,w.p.right+w.p.bar(),w.engine.position.load()+w.p.bar()*4,w.p.bar()*32});
     horizontal->setPageStep(width()-sidebar);
     horizontal->setRange(0,std::max(0,int(double(end)/w.p.beat()*scale)-width()+sidebar+12));
@@ -75,15 +76,13 @@ void Arrangement::follow(){
         ranges();horizontal->setValue(horizontal->value()+x(pos)-sidebar-32);
     }
 }
-void Arrangement::paintEvent(QPaintEvent*){
-    QPainter g(this);
+void Arrangement::drawBackground(QPainter& g){
     auto& p=w.p;
     int W=width(),H=height();
     auto beat=p.beat();
     g.fillRect(rect(),QColor("#15191f"));
     g.fillRect(0,0,sidebar,H,QColor("#20242b"));
     const int left=x(p.left),right=x(p.right);
-    const auto pos=w.engine.position.load();
     Frame first=frameAt(sidebar,false);
     g.save();g.setClipRect(sidebar,ruler,W-sidebar,H-ruler);
     for(int i=0;i<int(p.tracks.size());++i){
@@ -149,10 +148,6 @@ void Arrangement::paintEvent(QPaintEvent*){
             }
             g.restore();
         }
-        if(w.take&&w.take->track==i){
-            int a=x(w.take->start),b=x(pos);g.fillRect(a,y+5,b-a,row-10,QColor(250,75,96,115));
-            g.setPen(Qt::white);g.drawText(a+10,y+row/2,"Recording  "+clockText(w.take->frames));
-        }
     }
     g.restore();
     g.save();g.setClipRect(0,ruler,sidebar,H-ruler);
@@ -180,7 +175,7 @@ void Arrangement::paintEvent(QPaintEvent*){
         int edge=int((t.db+60)/72*137);
         g.fillRect(14,y+63,edge,4,col.darker(135));
         g.fillRect(12+edge,y+59,5,12,QColor("#dadee7"));
-        drawMeter(g,{162,y+62,61,6},w.peaks[i]);
+
     }
     g.restore();
     g.fillRect(0,0,W,ruler,QColor("#20252d"));
@@ -198,7 +193,43 @@ void Arrangement::paintEvent(QPaintEvent*){
         g.fillRect(px,major?16:31,1,major?23:8,QColor(major?"#525c6b":"#393f4c"));
     }
     g.fillRect(left,2,right-left,6,p.loop?color(0):QColor("#445360"));
-    int px=x(pos);
+}
+// During transport, only meters, the playhead and the live take change.
+// Reuse the painted waveform layer and invalidate small rectangles.
+void Arrangement::tick(){
+    int current=x(w.engine.position);
+    if(invalid||w.take){update();return;}
+    update(previous-6,0,14,height());
+    update(current-6,0,14,height());
+    update(162,ruler,61,height()-ruler);
+}
+void Arrangement::paintEvent(QPaintEvent*){
+    if(invalid||background.devicePixelRatio()!=devicePixelRatioF()){
+        auto pixels=size()*devicePixelRatioF();
+        if(pixels!=background.size())background=QPixmap(pixels);
+        background.setDevicePixelRatio(devicePixelRatioF());
+        QPainter raster(&background);
+        drawBackground(raster);
+        invalid=false;
+    }
+    QPainter g(this);
+    g.drawPixmap(0,0,background);
+    int W=width(),H=height();
+    g.setClipRect(0,ruler,sidebar,H-ruler);
+    for(int i=0;i<int(w.p.tracks.size());++i){
+        int y=ruler+i*row-vertical->value();
+        if(y+row>ruler&&y<H)drawMeter(g,{162,y+62,61,6},w.peaks[i]);
+    }
+    auto pos=w.engine.position.load();
+    if(w.take){
+        g.setClipRect(sidebar,ruler,W-sidebar,H-ruler);
+        int y=ruler+w.take->track*row-vertical->value();
+        int a=std::max(sidebar,x(w.take->start)),b=x(pos);
+        g.fillRect(a,y+5,b-a,row-10,QColor(250,75,96,115));
+        g.setPen(Qt::white);g.drawText(a+10,y+row/2,"Recording  "+clockText(w.take->frames));
+    }
+    g.setClipRect(sidebar,0,W-sidebar,H);
+    int px=x(pos);previous=px;
     QColor line=w.take?QColor("#ff6476"):QColor("#f8fafc");
     g.fillRect(px,10,1,H,line);
     g.setBrush(line);g.setPen(Qt::NoPen);
