@@ -1,0 +1,9 @@
+/build*/
+/.cache/
+/.idea/
+*.user
+compile_commands.json
+*.fret
+*.fret.media/
+*.wav
+*.flac
