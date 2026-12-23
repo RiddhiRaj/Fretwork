@@ -1,0 +1,137 @@
+#pragma once
+#include "device.h"
+#include <QMainWindow>
+#include <QColor>
+#include <QIcon>
+#include <QTimer>
+class QScrollBar;
+class QPushButton;
+class QToolButton;
+class QSlider;
+class QVBoxLayout;
+class QHBoxLayout;
+class QLabel;
+class QSpinBox;
+class QComboBox;
+class QTabBar;
+class QPainter;
+class QSplitter;
+namespace fw {
+class Window;
+class Arrangement:public QWidget{
+    Window& w;
+    QScrollBar *horizontal,*vertical;
+    enum Drag {None,Move,TrimLeft,TrimRight,Volume,Loop,Seek} drag=None;
+    Frame anchor=0;
+    Clip original;
+    bool changed=false;
+    int x(Frame)const;
+    Frame frameAt(int x,bool snap=true)const;
+    int trackAt(int y)const;
+    void resizeEvent(QResizeEvent*)override;
+    void paintEvent(QPaintEvent*)override;
+    void mousePressEvent(QMouseEvent*)override;
+    void mouseMoveEvent(QMouseEvent*)override;
+    void mouseDoubleClickEvent(QMouseEvent*)override;
+    void mouseReleaseEvent(QMouseEvent*)override;
+    void wheelEvent(QWheelEvent*)override;
+public:
+    static constexpr int sidebar=238,row=82,ruler=40;
+    double scale=38;
+    explicit Arrangement(Window&);
+    void ranges();
+    void fit();
+    void zoom(double factor,int focal=-1);
+    void follow();
+};
+class Roll:public QWidget{
+    Window& w;
+    int bottom=48;
+    void paintEvent(QPaintEvent*)override;
+    void mousePressEvent(QMouseEvent*)override;
+    void wheelEvent(QWheelEvent*)override;
+public:
+    explicit Roll(Window&);
+};
+class Window:public QMainWindow {
+    friend class Arrangement;
+    friend class Roll;
+    friend struct WindowTest;
+    Project p;
+    Selection sel;
+    int snap=2;
+    bool dirty=false,isDemo=false;
+    QString path;
+    Engine engine;
+    Device device{engine};
+    AudioConfig config;
+    std::unique_ptr<Recorder> take;
+    int startDrops=0;
+    Frame returnTo=0;
+    std::vector<Project> undo,redo;
+    Arrangement* view;
+    Roll* roll=nullptr;
+    QSplitter* split;
+    QTabBar* tabs;
+    QVBoxLayout* lower;
+    QWidget* contents=nullptr;
+    QLabel *title,*counter,*musical,*status,*loadLabel;
+    QToolButton *play,*record,*loop,*click,*audio;
+    QSlider* master;
+    QSpinBox* tempo;
+    QTimer timer;
+    std::array<float,maxTracks> peaks{};
+    float left=0,right=0,input=0;
+    QWidget* meter;
+    QPushButton* add;
+    int tick=0;
+    void build();
+    void menus();
+    void rack();
+    QWidget* mixer();
+    QWidget* inspector();
+    QWidget* effects();
+    void refresh(bool rebuild=true);
+    void pulse();
+    void remember();
+    void modified(bool rebuild=false);
+    void history(bool forward);
+    void message(QString text);
+    void error(QString text);
+    void protect(const std::function<void()>&);
+    Track& track(){return p.tracks.at(sel.track);}
+    Clip* clip();
+    Frame grid()const;
+    Frame snapped(Frame f)const;
+    void select(int tr,int c=-1);
+    void addTrack(Voice);
+    void trackMenu(int index,QPoint global);
+    void clipMenu(QPoint global);
+    void newPattern();
+    void duplicate();
+    void removeClip();
+    void splitClipHere();
+    void configure();
+    void togglePlay();
+    void stop(bool rewind=false);
+    void recording();
+    void seek(Frame);
+    void insert();
+    bool discard();
+    bool save(bool as=false);
+    void replace(Project,QString file={},bool demo=false);
+    void open(QString file={});
+    void importAudio(QStringList files={});
+    void exportAudio();
+    void closeEvent(QCloseEvent*)override;
+    void dragEnterEvent(QDragEnterEvent*)override;
+    void dropEvent(QDropEvent*)override;
+public:
+    explicit Window(bool demo=true,QString file={});
+    ~Window()override;
+};
+QIcon symbol(const QString&,QColor color=QColor("#d8dee8"));
+QColor color(int i);
+QString clockText(Frame);
+void style();
+} // namespace fw

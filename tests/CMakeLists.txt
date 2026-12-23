@@ -1,0 +1,5 @@
+find_package(Qt5 REQUIRED COMPONENTS Test)
+add_executable(ui_tests ui.cpp)
+target_link_libraries(ui_tests PRIVATE desktop Qt5::Test)
+add_test(NAME desktop COMMAND ui_tests)
+set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy" TIMEOUT 30)

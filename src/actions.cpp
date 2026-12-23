@@ -1,0 +1,273 @@
+#include "window.h"
+#include <QtWidgets>
+
+namespace fw {
+void Window::message(QString text){status->setText(text);status->setToolTip(text);}
+void Window::error(QString text){message(text);QMessageBox::warning(this,"Fretwork",text);}
+void Window::protect(const std::function<void()>& fn){
+    try{fn();}catch(const std::exception& e){error(QString::fromUtf8(e.what()));}
+}
+void Window::refresh(bool rebuild){
+    QSignalBlocker mt(master),bt(tempo);
+    master->setValue(qRound(p.master*10));tempo->setValue(p.tempo);
+    master->setToolTip(QString("Master   %1 dB").arg(p.master,0,'f',1));
+    tempo->setEnabled(!take);
+    play->setChecked(engine.playing);record->setChecked(bool(take));
+    play->setIcon(engine.playing?symbol("pause",color(0)):symbol("play","#15231f"));
+    loop->setChecked(p.loop);click->setChecked(p.click);
+    QString display=p.name+(isDemo?"  ·  Demo":"")+(dirty?"  *":"");
+    title->setText(title->fontMetrics().elidedText(display,Qt::ElideRight,148));
+    setWindowTitle(display+"   —   Fretwork");
+    if(rebuild)rack();
+    view->ranges();view->update();
+    if(roll)roll->update();
+}
+void Window::remember(){
+    if(undo.size()>=64)undo.erase(undo.begin());
+    undo.push_back(p);redo.clear();
+}
+void Window::modified(bool rebuild){
+    dirty=true;engine.publish(p);refresh(rebuild);
+}
+void Window::history(bool forward){
+    if(take)return;
+    auto& source=forward?redo:undo;
+    if(source.empty())return;
+    auto& dest=forward?undo:redo;
+    dest.push_back(p);p=std::move(source.back());source.pop_back();
+    sel.track=std::clamp(sel.track,0,int(p.tracks.size())-1);sel.clip=-1;
+    modified(true);
+}
+Clip* Window::clip(){
+    auto& clips=track().clips;
+    return sel.clip>=0&&sel.clip<int(clips.size())?&clips[sel.clip]:nullptr;
+}
+Frame Window::grid()const{return snap<0?p.bar():(snap==0?1:p.beat()/snap);}
+Frame Window::snapped(Frame f)const{
+    auto step=grid();return std::max(Frame(0),(f+step/2)/step*step);
+}
+void Window::select(int tr,int c){
+    if(tr==sel.track&&c==sel.clip)return;
+    sel={tr,c};refresh();
+}
+void Window::addTrack(Voice voice){
+    if(take)return;
+    if(p.tracks.size()>=maxTracks){error("Track limit reached");return;}
+    remember();Track t;t.voice=voice;t.color=int(p.tracks.size()%8);
+    bool audio=voice==Voice::Audio;
+    t.name=QString(audio?"Audio %1":"Instrument %1").arg(p.tracks.size()+1);
+    sel={int(p.tracks.size()),-1};p.tracks.push_back(t);
+    modified(true);
+    for(auto bar:view->findChildren<QScrollBar*>())if(bar->orientation()==Qt::Vertical)bar->setValue(bar->maximum());
+    if(!audio)newPattern();
+}
+void Window::trackMenu(int index,QPoint global){
+    if(take)return;
+    QMenu menu;
+    menu.addAction("Rename…",[this,index]{
+        auto name=QInputDialog::getText(this,"Rename track","Name",QLineEdit::Normal,p.tracks[index].name);
+        if(!name.trimmed().isEmpty()){remember();p.tracks[index].name=name;modified(true);}
+    });
+    auto colors=menu.addMenu("Track color");
+    QStringList labels={"Mint","Blue","Violet","Amber","Rose","Yellow","Cyan","Green"};
+    for(int j=0;j<8;++j){
+        QPixmap chip(14,14);chip.fill(color(j));
+        colors->addAction(QIcon(chip),labels[j],[this,j,index]{remember();p.tracks[index].color=j;modified(true);});
+    }
+    for(int d:{-1,1})if(index+d>=0&&index+d<int(p.tracks.size()))
+        menu.addAction(d<0?"Move up":"Move down",[this,index,d]{
+            remember();std::swap(p.tracks[index],p.tracks[index+d]);sel.track=index+d;modified(true);
+        });
+    if(p.tracks.size()>1)menu.addAction("Remove track",[this,index]{
+        remember();p.tracks.erase(p.tracks.begin()+index);sel={std::min(index,int(p.tracks.size())-1),-1};modified(true);
+    });
+    menu.exec(global);
+}
+void Window::clipMenu(QPoint global){
+    QMenu menu;auto* c=clip();if(!c||take)return;
+    menu.addAction("Rename…",[this,c]{
+        auto name=QInputDialog::getText(this,"Rename clip","Name",QLineEdit::Normal,c->name);
+        if(!name.trimmed().isEmpty()){remember();c->name=name;modified();}
+    });
+    menu.addAction("Set loop to clip",[this,c]{remember();p.left=c->start;p.right=c->end();p.loop=true;modified();});
+    menu.addAction("Duplicate",this,&Window::duplicate);
+    menu.addAction("Split at playhead",this,&Window::splitClipHere);
+    if(c->sample){
+        menu.addAction("Clip gain…",[this,c]{
+            bool ok=false;double gain=QInputDialog::getDouble(this,"Clip gain","Gain in dB",c->gain,-60,24,1,&ok);
+            if(ok){remember();c->gain=gain;modified();}
+        });
+        for(bool in:{true,false})menu.addAction(in?"Fade in…":"Fade out…",[this,c,in]{
+            bool ok=false;Frame& f=in?c->fadeIn:c->fadeOut;
+            double ms=QInputDialog::getDouble(this,"Clip fade","Length in ms",f*1000./rate,0,c->length*1000./rate,1,&ok);
+            if(ok){remember();f=Frame(ms*rate/1000.);modified();}
+        });
+    }
+    menu.addAction("Delete",this,&Window::removeClip);
+    menu.exec(global);
+}
+void Window::newPattern(){
+    if(take)return;
+    if(track().voice==Voice::Audio){addTrack(Voice::Keys);return;}
+    Frame start=snapped(engine.position);
+    if(start>maxTime-p.bar()*2)return;
+    remember();
+    Clip c;c.start=start;c.length=2*p.bar();c.name="Pattern "+QString::number(track().clips.size()+1);
+    sel.clip=int(track().clips.size());track().clips.push_back(c);
+    tabs->setCurrentIndex(1);modified(true);
+}
+void Window::duplicate(){
+    auto* c=clip();if(take||!c||c->end()+c->length>maxTime)return;
+    remember();Clip copy=*c;copy.start=c->end();
+    sel.clip=int(track().clips.size());track().clips.push_back(copy);modified(true);
+}
+void Window::removeClip(){
+    if(take||!clip())return;
+    remember();auto& clips=track().clips;clips.erase(clips.begin()+sel.clip);sel.clip=-1;modified(true);
+}
+void Window::splitClipHere(){
+    auto* c=clip();Frame at=engine.position;
+    if(take||!c||at<=c->start||at>=c->end()){message("Select a clip and place the playhead inside it first");return;}
+    remember();splitClip(track(),sel.clip,at);++sel.clip;modified(true);
+}
+void Window::seek(Frame f){
+    if(take)return;
+    returnTo=f;engine.seek(f);view->update();if(roll)roll->update();
+}
+void Window::togglePlay(){
+    if(take){stop();return;}
+    if(!device.active())configure();
+    if(device.active()){
+        if(!engine.playing)returnTo=engine.position;
+        engine.playing=!engine.playing;
+    }
+    refresh(false);
+}
+void Window::stop(bool rewind){
+    if(take){
+        engine.stopTake();
+        auto finished=std::move(take);
+        finished->finish();
+        bool problem=finished->failed||device.dropouts()!=startDrops;
+        protect([&]{
+            if(finished->frames==0)fail("No frames captured. Check the input device.");
+            Clip c;c.name=QFileInfo(finished->path).completeBaseName();
+            c.sample=readAudio(finished->path);
+            Frame start=finished->start-config.offset;
+            c.start=std::max(Frame(0),start);c.offset=std::max(Frame(0),-start);
+            c.length=std::min(Frame(c.sample->audio.size())-c.offset,maxTime-c.start);
+            if(c.length<=0)fail("Take shorter than the recording offset");
+            remember();sel.track=finished->track;
+            sel.clip=int(track().clips.size());track().clips.push_back(c);modified();
+            message("Dry take saved    ·    "+finished->path);
+        });
+        if(problem)error("Recording was interrupted or samples were dropped. Check the take at\n"+finished->path);
+    }else engine.playing=false;
+    seek(rewind?0:returnTo);view->follow();refresh();
+}
+void Window::recording(){
+    if(take){stop();return;}
+    refresh(false);
+    int index=-1;
+    for(int i=0;i<int(p.tracks.size());++i)if(p.tracks[i].armed)index=i;
+    if(index<0){
+        if(track().voice!=Voice::Audio){message("Select an audio track or arm one with R");return;}
+        index=sel.track;
+    }
+    if(!device.captureActive())configure();
+    if(!device.captureActive())return;
+    int source=p.tracks[index].input;
+    if((source==-1?2:source+1)>config.channels){error("Enable the required capture channels in Audio setup.");return;}
+    QString name="Take "+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+".wav";
+    protect([&]{
+        returnTo=engine.position;
+        take=std::make_unique<Recorder>(sessionsDir()+"/Takes/"+name,index,returnTo);
+        sel={index,-1};track().armed=true;
+        startDrops=device.dropouts();engine.publish(p);engine.startTake(*take);
+        message("Recording dry input    ·    "+name+"    ·    Loop suspended during capture");
+        refresh();
+    });
+}
+bool Window::discard(){
+    if(take)stop();
+    if(!dirty)return true;
+    auto choice=QMessageBox::question(this,"Unsaved session","Save changes to "+p.name+"?",
+        QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
+    return choice==QMessageBox::Discard||(choice==QMessageBox::Save&&save());
+}
+bool Window::save(bool as){
+    if(take)stop();
+    QString file=path;
+    if(file.isEmpty()||as){
+        QDir().mkpath(sessionsDir());
+        file=QFileDialog::getSaveFileName(this,"Save session",sessionsDir()+"/"+p.name+".fret","Fretwork (*.fret)");
+        if(file.isEmpty())return false;
+        if(!file.endsWith(".fret"))file+=".fret";
+    }
+    try{
+        Project saved=p;saved.name=QFileInfo(file).completeBaseName();
+        writeProject(saved,file);
+        p.name=saved.name;isDemo=false;path=file;dirty=false;refresh(false);message("Saved    ·    "+path);
+        return true;
+    }catch(const std::exception& e){error(e.what());return false;}
+}
+void Window::replace(Project project,QString file,bool demo){
+    engine.playing=false;engine.seek(0);returnTo=0;
+    path=file;p=std::move(project);sel={};isDemo=demo;undo.clear();redo.clear();dirty=false;
+    tabs->setCurrentIndex(0);engine.publish(p);
+    refresh();
+    QTimer::singleShot(0,view,&Arrangement::fit);
+    message(demo?"Demo session    ·    Space to play    /    Ctrl+N for a blank session":"Drop audio to import    /    Ctrl+T to add a track");
+}
+void Window::open(QString file){
+    if(!discard())return;
+    if(file.isEmpty())file=QFileDialog::getOpenFileName(this,"Open session",sessionsDir(),"Fretwork (*.fret)");
+    if(file.isEmpty())return;
+    protect([&]{
+        QStringList warnings;
+        auto project=readProject(file,false,warnings);
+        if(!warnings.empty()){
+            if(QMessageBox::question(this,"Third-party plug-ins",
+            "This project references native code. Load third-party plug-ins only if you trust the session and its plug-in paths.\n\nLoad them? Choose No for safe mode.",
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes){
+                warnings.clear();project=Project();project=readProject(file,true,warnings);
+            }
+        }
+        replace(std::move(project),file);
+        if(!warnings.empty())message("Unavailable inserts    ·    "+warnings.join(", "));
+    });
+}
+void Window::importAudio(QStringList files){
+    if(take)return;
+    if(files.empty())files=QFileDialog::getOpenFileNames(this,"Import audio",QDir::homePath(),"Audio (*.wav *.flac *.aif *.aiff *.ogg *.mp3 *.au);;All files (*)");
+    if(files.empty())return;
+    protect([&]{
+        std::vector<Clip> incoming;
+        Frame at=snapped(engine.position);
+        for(auto& file:files){
+            Clip c;c.sample=readAudio(file);c.name=QFileInfo(file).completeBaseName();c.start=at;c.length=c.sample->audio.size();
+            if(c.end()>maxTime)fail("Audio extends past session limit");
+            incoming.push_back(c);
+        }
+        if(int(p.tracks.size()+incoming.size())-(track().voice==Voice::Audio?1:0)>maxTracks)fail("Too many tracks");
+        remember();
+        bool add=track().voice!=Voice::Audio;
+        for(auto& c:incoming){
+            if(add){
+                Track t;t.name=c.name;t.color=p.tracks.size()%8;sel.track=p.tracks.size();p.tracks.push_back(t);
+            }
+            sel.clip=track().clips.size();track().clips.push_back(c);add=true;
+        }
+        modified(true);view->fit();message("Imported    ·    "+files.join(", "));
+    });
+}
+void Window::closeEvent(QCloseEvent* e){if(discard())e->accept();else e->ignore();}
+void Window::dragEnterEvent(QDragEnterEvent* e){if(!take&&e->mimeData()->hasUrls())e->acceptProposedAction();}
+void Window::dropEvent(QDropEvent* e){
+    QStringList paths;
+    for(auto& url:e->mimeData()->urls())if(url.isLocalFile())paths<<url.toLocalFile();
+    if(paths.empty())return;
+    if(paths.first().endsWith(".fret"))open(paths.first());
+    else importAudio(paths);
+}
+} // namespace fw

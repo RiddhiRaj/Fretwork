@@ -7,7 +7,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
+#include <cerrno>
+#include <cstring>
 #include <QStandardPaths>
 #include <QUuid>
 #include <QHash>
@@ -21,8 +22,29 @@ using File=std::unique_ptr<SNDFILE,decltype(&sf_close)>;
 using Obj=QJsonObject;
 using Array=QJsonArray;
 
+// Use a named, exclusive temporary file even on filesystems where linking an unnamed
+// temporary file via /proc/self/fd is unavailable.
+class AtomicOutput final:public QFile{
+    QString target;
+    bool owned=false;
+public:
+    explicit AtomicOutput(const QString& path):QFile(QFileInfo(path).absolutePath()+"/.fretwork-"+
+        QUuid::createUuid().toString(QUuid::WithoutBraces)+".tmp"),target(path){}
+    bool open(OpenMode flags)override{
+        return owned=QFile::open(flags|QIODevice::NewOnly);
+    }
+    ~AtomicOutput()override{if(owned)remove();}
+    bool commit(){
+        if(!flush()||::fsync(handle())<0)return false;
+        close();
+        if(::rename(QFile::encodeName(fileName()),QFile::encodeName(target))!=0)fail(QString::fromLocal8Bit(std::strerror(errno)));
+        owned=false;
+        return true;
+    }
+};
+
 void writeAudio(QString path,int format,const std::function<void(SNDFILE*)>& fill){
-    QSaveFile out(path);
+    AtomicOutput out(path);
     if(!out.open(QIODevice::WriteOnly))fail(out.errorString());
     SF_INFO info{};
     info.channels=2;info.samplerate=rate;info.format=format;
@@ -30,7 +52,8 @@ void writeAudio(QString path,int format,const std::function<void(SNDFILE*)>& fil
     if(!file)fail(sf_strerror(nullptr));
     sf_command(file.get(),SFC_SET_CLIPPING,nullptr,SF_TRUE);
     fill(file.get());
-    if(sf_close(file.release())!=0 || !out.commit())fail("Cannot finish writing "+path);
+    if(auto result=sf_close(file.release()))fail(QString("Close error %1 ").arg(result)+sf_error_number(result));
+    if(!out.commit())fail("Cannot commit "+path+"   "+out.errorString());
 }
 void writeFrames(SNDFILE* f,const Stereo* src,Frame n){
     if(sf_writef_float(f,reinterpret_cast<const float*>(src),n)!=n)fail("Short write. Check free space.");
@@ -146,7 +169,7 @@ void writeProject(const Project& p,const QString& path){
     }
     Obj doc{{"fretwork",1},{"rate",rate},{"name",p.name},{"tempo",p.tempo},{"master",p.master},
             {"loop",p.loop},{"click",p.click},{"left",double(p.left)},{"right",double(p.right)},{"tracks",tracks}};
-    QSaveFile out(path);
+    AtomicOutput out(path);
     QByteArray bytes=QJsonDocument(doc).toJson();
     if(!out.open(QIODevice::WriteOnly)||out.write(bytes)!=bytes.size()||!out.commit())fail(out.errorString());
 }
