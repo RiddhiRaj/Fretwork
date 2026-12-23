@@ -157,6 +157,19 @@ QIcon symbol(const QString& name, QColor c) {
         line(3, 9, 8, 14);
         line(3, 9, 15, 9);
         g.drawArc(10, 9, 11, 11, -90 * 16, 180 * 16);
+    } else if (name == "automation") {
+        line(3, 17, 10, 6);
+        line(10, 6, 21, 14);
+        g.setBrush(QColor("#1d242e"));
+        for (auto pt : {QPoint(3, 17), QPoint(10, 6), QPoint(21, 14)})
+            g.drawEllipse(pt, 2, 2);
+    } else if (name == "takes") {
+        g.drawRoundedRect(QRectF(2, 3, 20, 4), 1, 1);
+        g.drawRoundedRect(QRectF(2, 10, 20, 4), 1, 1);
+        g.drawRoundedRect(QRectF(2, 17, 20, 4), 1, 1);
+        g.fillRect(3, 3, 8, 4, c);
+        g.fillRect(11, 10, 6, 4, c);
+        g.fillRect(17, 17, 5, 4, c);
     } else if (name == "fit") {
         line(4, 5, 4, 19);
         line(20, 5, 20, 19);
@@ -227,6 +240,19 @@ class Meter : public QWidget {
         }
     }
 };
+bool followSlider(QSlider* slider, int value) {
+    if (slider->isSliderDown() || slider->value() == value)
+        return false;
+    QSignalBlocker block(slider);
+    slider->setValue(value);
+    return true;
+}
+float parameterAt(const Slot& slot, int index, Frame pos) {
+    for (auto& lane : slot.automation)
+        if (lane.parameter == index)
+            return lane.curve.at(pos, slot.values[index]);
+    return slot.values[index];
+}
 class Dial : public QWidget {
     QString name;
     QColor col;
@@ -240,6 +266,8 @@ class Dial : public QWidget {
         update();
     }
     void mousePressEvent(QMouseEvent* e) override {
+        if (e->button() != Qt::LeftButton)
+            return;
         begin();
         start = e->globalY();
         base = value;
@@ -248,7 +276,10 @@ class Dial : public QWidget {
         if (e->buttons() & Qt::LeftButton)
             apply(base + (start - e->globalY()) / 140.f);
     }
-    void mouseDoubleClickEvent(QMouseEvent*) override { apply(initial); }
+    void mouseDoubleClickEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton)
+            apply(initial);
+    }
     void paintEvent(QPaintEvent*) override {
         QPainter g(this);
         g.setRenderHint(QPainter::Antialiasing);
@@ -279,6 +310,12 @@ class Dial : public QWidget {
     }
 
   public:
+    void follow(float v) {
+        if (value == v || QWidget::mouseGrabber() == this)
+            return;
+        value = v;
+        update();
+    }
     Dial(Param param, float v, QColor accent, std::function<void()> begin,
          std::function<void(float)> fn)
         : name(param.name), col(accent), value(v), initial(param.initial), begin(begin), set(fn) {
@@ -426,6 +463,26 @@ void Window::build() {
     bar->addWidget(tool("cut", "Split selected clip at playhead   S", [this] { splitClipHere(); }));
     bar->addWidget(button("Import", [this] { importAudio(); }));
     bar->addWidget(button("Tuner", [this] { tune(); }));
+    auto vocal = button(" Vocal pitch", [this] { editVocals(); });
+    vocal->setIcon(symbol("wave", color(0)));
+    vocal->setToolTip("Tune a recorded solo vocal   V");
+    bar->addWidget(vocal);
+    auto takes = new QPushButton(symbol("takes", color(1)), " Takes");
+    takes->setFocusPolicy(Qt::NoFocus);
+    takes->setToolTip("Record or import takes and comp the best phrases");
+    auto takeMenu = new QMenu(takes);
+    takeMenu->addAction("Record loop takes    Shift+R", this, &Window::recordTakes);
+    takeMenu->addAction("Edit take lanes…    C", this, &Window::editComp);
+    takeMenu->addAction("Import as takes…", this, [this] { importTakes(); });
+    takes->setMenu(takeMenu);
+    takes->setMinimumWidth(takes->sizeHint().width() + 14);
+    bar->addWidget(takes);
+    automationButton = button(" Automation", [this] { view->showAutomation(sel.track); });
+    automationButton->setIcon(symbol("automation", color(0)));
+    automationButton->setCheckable(true);
+    automationButton->setObjectName("automation");
+    automationButton->setToolTip("Show automation lanes on the selected track   A");
+    bar->addWidget(automationButton);
     bar->addStretch();
     bar->addWidget(label("SNAP", "dim"));
     auto quant = new QComboBox;
@@ -493,6 +550,26 @@ void Window::menus() {
         if (discard())
             replace(demo(), {}, true);
     });
+    file->addAction("Vocal pitch demo", this, [this] {
+        if (discard()) {
+            replace(vocalDemo(), {}, true);
+            select(0, 0);
+            editVocals();
+        }
+    });
+    file->addAction("Take lanes demo", this, [this] {
+        if (discard()) {
+            replace(compDemo(), {}, true);
+            select(0, 0);
+            editComp();
+        }
+    });
+    file->addAction("Automation demo", this, [this] {
+        if (discard()) {
+            replace(automationDemo(), {}, true);
+            view->showAutomation(0);
+        }
+    });
     file->addAction("Save", this, [this] { save(); }, QKeySequence::Save);
     file->addAction("Save as…", this, [this] { save(true); }, QKeySequence::SaveAs);
     file->addSeparator();
@@ -506,6 +583,10 @@ void Window::menus() {
     edit->addAction("Redo", this, [this] { history(true); }, QKeySequence::Redo);
     edit->addAction("Duplicate clip", this, &Window::duplicate, QKeySequence("Ctrl+D"));
     edit->addAction("Split at playhead", this, &Window::splitClipHere, QKeySequence("S"));
+    edit->addAction("Edit vocal pitch…", this, &Window::editVocals, QKeySequence("V"));
+    edit->addAction("Edit take lanes…", this, &Window::editComp, QKeySequence("C"));
+    edit->addAction(
+        "Show automation lanes", this, [this] { view->showAutomation(sel.track); }, QKeySequence("A"));
     edit->addAction("Delete clip", this, &Window::removeClip, QKeySequence::Delete);
     edit->addAction("Fit arrangement", view, &Arrangement::fit, QKeySequence("F"));
     auto track = menuBar()->addMenu("&Track");
@@ -521,6 +602,7 @@ void Window::menus() {
     tr->addAction("Stop", this, [this] { stop(); }, Qt::Key_Escape);
     tr->addAction("Beginning", this, [this] { stop(true); }, Qt::Key_Home);
     tr->addAction("Record", this, &Window::recording, QKeySequence("R"));
+    tr->addAction("Record loop takes", this, &Window::recordTakes, QKeySequence("Shift+R"));
     tr->addAction("Loop", loop, &QToolButton::click, QKeySequence("L"));
     tr->addAction("Metronome", click, &QToolButton::click, QKeySequence("K"));
     tr->addAction("Guitar tuner", this, &Window::tune, QKeySequence("T"));
@@ -534,7 +616,12 @@ void Window::menus() {
                 sessionsDir() +
                 "\n\nDrag files in, drag clips to move, or drag an edge to trim. Right-click clips and "
                 "tracks for more. Shift-drag the ruler for a loop. Ctrl-scroll to "
-                "zoom.\n\nDouble-click an instrument lane to create a note pattern. Click notes to "
+                "zoom.\n\nShift+R records a new take on each pass through a loop. Press C to "
+                "choose phrases. Try File → Take lanes demo.\n\n"
+                "Press A to draw volume, pan or effect curves. Try File → Automation demo.\n\n"
+                "Select a recorded solo vocal and press V. Drag notes to retune them. "
+                "Try File → Vocal pitch demo to practice.\n\n"
+                "Double-click an instrument lane to create a note pattern. Click notes to "
                 "toggle. Scroll the keyboard for more pitches.");
     });
 }
@@ -574,8 +661,21 @@ QWidget* Window::inspector() {
             value->setText(QString::number(v / scale, 'f', field == &Track::db ? 1 : 2));
         };
         auto sl = new QSlider(Qt::Horizontal);
+        sl->setToolTip("Right-click to automate this control");
+        sl->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(sl, &QWidget::customContextMenuRequested, this, [this, field](QPoint) {
+            view->showAutomation(sel.track, -1, field == &Track::db ? 0 : 1);
+        });
         sl->setRange(lo, hi);
         sl->setValue(qRound(t.*field * scale));
+        sl->setObjectName(field == &Track::db ? "trackGain" : "trackPan");
+        controlReaders.emplace_back([this, sl, field, scale, set](Frame pos) {
+            auto& t = track();
+            auto& curve = field == &Track::db ? t.volume : t.balance;
+            int v = qRound(curve.at(pos, t.*field) * scale);
+            if (followSlider(sl, v))
+                set(v);
+        });
         set(sl->value());
         value->setMinimumWidth(35);
         value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -653,8 +753,18 @@ QWidget* Window::effects() {
                 params->addItem(param.name);
             auto value = new QSlider(Qt::Horizontal);
             value->setRange(0, 10000);
+            value->setToolTip("Right-click to automate this parameter");
+            value->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(value, &QWidget::customContextMenuRequested, this, [this, i, params](QPoint) {
+                view->showAutomation(sel.track, i, params->currentIndex());
+            });
             value->setFixedWidth(135);
             value->setValue(qRound(slot.values[0] * 10000));
+            controlReaders.emplace_back([this, i, params, value](Frame pos) {
+                int j = params->currentIndex();
+                if (j >= 0)
+                    followSlider(value, qRound(parameterAt(track().rack[i], j, pos) * 10000));
+            });
             auto group = new QVBoxLayout;
             group->addWidget(params);
             group->addWidget(value);
@@ -677,6 +787,13 @@ QWidget* Window::effects() {
                         track().rack[i].values[j] = v;
                         modified();
                     });
+                knob->setToolTip(knob->toolTip() + "   •   Right-click to automate");
+                controlReaders.emplace_back([this, i, j, knob](Frame pos) {
+                    knob->follow(parameterAt(track().rack[i], j, pos));
+                });
+                knob->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(knob, &QWidget::customContextMenuRequested, this,
+                        [this, i, j](QPoint) { view->showAutomation(sel.track, i, j); });
                 controls->addWidget(knob);
             }
         module->setMinimumWidth(180);
@@ -719,6 +836,20 @@ QWidget* Window::mixer() {
         gain->setRange(-600, 120);
         gain->setValue(t.db * 10);
         auto value = label(QString::number(t.db, 'f', 1) + " dB", "dim");
+        controlReaders.emplace_back([this, i, pan, gain, value](Frame pos) {
+            auto& t = p.tracks[i];
+            followSlider(pan, qRound(t.balance.at(pos, t.pan) * 100));
+            auto db = t.volume.at(pos, t.db);
+            if (followSlider(gain, qRound(db * 10)))
+                value->setText(QString::number(db, 'f', 1) + " dB");
+        });
+        for (auto* control : {gain, pan}) {
+            control->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(control, &QWidget::customContextMenuRequested, this,
+                    [this, i, control, gain](QPoint) {
+                        view->showAutomation(i, -1, control == gain ? 0 : 1);
+                    });
+        }
         auto duo = new QHBoxLayout;
         duo->addWidget(gain);
         duo->addWidget(value);
@@ -754,6 +885,7 @@ QWidget* Window::mixer() {
     return scrollArea(child);
 }
 void Window::rack() {
+    controlReaders.clear();
     if (contents) {
         lower->removeWidget(contents);
         contents->hide();
@@ -815,6 +947,10 @@ void Window::pulse() {
             roll->update();
     }
     auto f = engine.position.load(), beat = p.beat();
+    // Keep control animation on the GUI clock. These updates must never
+    // write back into the manual values or push an undo entry.
+    for (auto& read : controlReaders)
+        read(f);
     counter->setText(clockText(f));
     musical->setText(QString("%1 . %2 . %3")
                          .arg(f / beat / 4 + 1, 3, 10, QChar('0'))

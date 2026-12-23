@@ -1,3 +1,5 @@
+#include "crepe.h"
+#include "vocal.h"
 #include "window.h"
 #include <QApplication>
 #include <QFileInfo>
@@ -5,12 +7,44 @@
 #include <QJsonDocument>
 #include <iostream>
 
+namespace {
+int checkPitch() {
+    using namespace fw;
+    Sample tone;
+    tone.audio.resize(rate / 2);
+    for (int i = 0; i < int(tone.audio.size()); ++i) {
+        double phase = 2. * pi * 220 * i / rate;
+        float s = float(.24 * std::sin(phase) + .1 * std::sin(2 * phase));
+        tone.audio[i] = {s, s};
+    }
+    for (auto model : {PitchModel::Tiny, PitchModel::Full}) {
+        if (model == PitchModel::Full && !fullPitchInstalled()) {
+            std::cout << "CREPE Full is optional. Install it with tools/install-crepe-full.\n";
+            continue;
+        }
+        VocalJob job;
+        auto edit = detectVoice(tone, 0, tone.audio.size(), job, model);
+        if (edit.notes.empty() || std::abs(edit.notes.front().center - 57) > .2)
+            fail("Pitch check failed on the 220 Hz test tone");
+        double hz = 440 * std::exp2((edit.notes.front().center - 69) / 12.);
+        std::cout << (model == PitchModel::Full ? "CREPE Full" : "CREPE Tiny")
+                  << (job.device == PitchDevice::GPU ? " on GPU" : " on CPU") << " measured " << hz
+                  << " Hz" << std::endl;
+    }
+    return 0;
+}
+} // namespace
+
 int main(int argc, char** argv) {
     using namespace fw;
     QCoreApplication::setOrganizationName("Fretwork");
     QCoreApplication::setApplicationName("Fretwork");
     try {
         const QString cmd = argc > 1 ? QString::fromLocal8Bit(argv[1]) : "";
+        if (cmd == "--check-pitch" && argc == 2) {
+            QCoreApplication app(argc, argv);
+            return checkPitch();
+        }
         if (cmd == "--devices") {
             QCoreApplication app(argc, argv);
             Engine engine;
@@ -63,6 +97,7 @@ int main(int argc, char** argv) {
         if (cmd.startsWith("-") && cmd != "--blank") {
             std::cerr << "Usage: fretwork [--blank | --devices | session.fret]\n"
                       << "       fretwork --render session.fret new.wav\n"
+                      << "       fretwork --check-pitch\n"
                       << "       fretwork --render-demo new.flac\n";
             return cmd == "--help" ? 0 : 2;
         }

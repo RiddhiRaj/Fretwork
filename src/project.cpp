@@ -1,10 +1,13 @@
+#include "comp.h"
 #include "core.h"
+#include "vocal.h"
 #include <QDir>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
 #include <cerrno>
@@ -17,7 +20,6 @@
 
 namespace fw {
 namespace {
-constexpr Frame maxSample = Frame(rate) * 60 * 40;
 using File = std::unique_ptr<SNDFILE, decltype(&sf_close)>;
 using Obj = QJsonObject;
 using Array = QJsonArray;
@@ -80,6 +82,36 @@ Frame frame(QJsonValue v, Frame low = 0) {
 float number(QJsonValue v, float lo, float hi, float fallback = 0) {
     return std::clamp(float(v.toDouble(fallback)), lo, hi);
 }
+Obj writeCurve(const Automation& curve) {
+    Array points;
+    for (const auto& point : curve.points)
+        points.append(Array{double(point.frame), point.value});
+    return {{"enabled", curve.enabled}, {"shape", int(curve.shape)}, {"points", points}};
+}
+Automation readCurve(const Obj& data, int version, float lo, float hi) {
+    int shape = data["shape"].toInt(-1);
+    auto points = data["points"].toArray();
+    if (version < 4 || !data["enabled"].isBool() || shape < Automation::Linear ||
+        shape > Automation::Hold || points.isEmpty())
+        fail("Invalid automation lane");
+    Automation curve;
+    curve.shape = Automation::Shape(shape);
+    curve.enabled = data["enabled"].toBool();
+    curve.points.reserve(points.size());
+    Frame previous = -1;
+    for (auto v : points) {
+        auto pair = v.toArray();
+        if (pair.size() != 2 || !pair[1].isDouble())
+            fail("Invalid automation point");
+        auto time = frame(pair[0]);
+        double value = pair[1].toDouble();
+        if (time <= previous || !std::isfinite(value) || value < lo || value > hi)
+            fail("Automation points must be ordered and in range");
+        curve.points.push_back({time, float(value)});
+        previous = time;
+    }
+    return curve;
+}
 } // namespace
 QString sessionsDir() {
     QString dir = qEnvironmentVariable("FRETWORK_SESSIONS");
@@ -103,6 +135,8 @@ void Sample::index() {
     }
 }
 float Sample::peak(Frame from, Frame to) const {
+    if (takes)
+        return takes->peak(from, to);
     float m = 0;
     to = std::min(to, Frame(audio.size()));
     for (Frame i = std::max(Frame(0), from); i < to;) {
@@ -167,7 +201,23 @@ void writeProject(const Project& p, const QString& path) {
     QString media = QFileInfo(path).fileName() + ".media";
     if (!dir.mkpath(media))
         fail("Cannot create the project media directory");
-    Array tracks;
+    Array tracks, vocals, comps;
+    QHash<const Sample*, int> compIds;
+    QHash<const Sample*, QString> files;
+    auto saveSource = [&](const std::shared_ptr<const Sample>& source) {
+        if (files.contains(source.get()))
+            return files.value(source.get());
+        QString rel = media + "/" + source->id + ".wav";
+        QString dst = dir.filePath(rel);
+        if (!QFile::exists(dst))
+            writeAudio(dst, SF_FORMAT_WAV | SF_FORMAT_FLOAT,
+                       [&](auto f) { writeFrames(f, source->audio.data(), source->audio.size()); });
+        files.insert(source.get(), rel);
+        return rel;
+    };
+    // Adding lanes to one copy of a tuned clip can change its sample identity
+    // while preserving the correction. Each saved layer belongs to one source.
+    QHash<QPair<const VocalLayer*, const Sample*>, int> vocalIds;
     for (auto& t : p.tracks) {
         Array clips, rack;
         for (auto& c : t.clips) {
@@ -179,14 +229,35 @@ void writeProject(const Project& p, const QString& path) {
                      {"fadeIn", double(c.fadeIn)},
                      {"fadeOut", double(c.fadeOut)}};
             if (c.sample) {
-                QString rel = media + "/" + c.sample->id + ".wav";
-                QString dst = dir.filePath(rel);
-                if (!QFile::exists(dst)) {
-                    writeAudio(dst, SF_FORMAT_WAV | SF_FORMAT_FLOAT, [&](auto f) {
-                        writeFrames(f, c.sample->audio.data(), c.sample->audio.size());
-                    });
+                if (c.sample->takes) {
+                    if (!compIds.contains(c.sample.get())) {
+                        const auto& e = c.sample->takes->edit;
+                        Array lanes, parts;
+                        for (auto& l : e.lanes)
+                            lanes.append(Obj{{"name", l.name},
+                                             {"file", saveSource(l.source)},
+                                             {"offset", double(l.offset)},
+                                             {"begin", double(l.begin)},
+                                             {"end", double(l.end)}});
+                        for (auto& part : e.parts)
+                            parts.append(Array{double(part.begin), double(part.end), part.lane});
+                        compIds.insert(c.sample.get(), comps.size());
+                        comps.append(Obj{{"length", double(e.length)},
+                                         {"fadeMs", e.fadeMs},
+                                         {"lanes", lanes},
+                                         {"parts", parts}});
+                    }
+                    clip["comp"] = compIds.value(c.sample.get());
+                } else
+                    clip["file"] = saveSource(c.sample);
+                if (c.vocal) {
+                    auto key = qMakePair(c.vocal.get(), c.sample.get());
+                    if (!vocalIds.contains(key)) {
+                        vocalIds.insert(key, vocals.size());
+                        vocals.append(writeVocal(c.vocal->edit));
+                    }
+                    clip["vocal"] = vocalIds.value(key);
                 }
-                clip["file"] = rel;
             } else {
                 Array notes;
                 for (auto& n : c.notes)
@@ -199,29 +270,48 @@ void writeProject(const Project& p, const QString& path) {
             Array values;
             for (float v : s.values)
                 values.append(v);
-            rack.append(Obj{{"format", s.desc.format},
-                            {"path", s.desc.path},
-                            {"id", s.desc.id},
-                            {"name", s.desc.name},
-                            {"state", QString::fromLatin1(s.state.toBase64())},
-                            {"bypass", s.bypass},
-                            {"values", values}});
+            Obj slot{{"format", s.desc.format},
+                     {"path", s.desc.path},
+                     {"id", s.desc.id},
+                     {"name", s.desc.name},
+                     {"state", QString::fromLatin1(s.state.toBase64())},
+                     {"bypass", s.bypass},
+                     {"values", values}};
+            if (!s.automation.empty()) {
+                Array lanes;
+                for (auto& lane : s.automation) {
+                    Obj data = writeCurve(lane.curve);
+                    data["parameter"] = lane.parameter;
+                    data["name"] = lane.name;
+                    lanes.append(data);
+                }
+                slot["automation"] = lanes;
+            }
+            rack.append(slot);
         }
-        tracks.append(Obj{{"name", t.name},
-                          {"voice", int(t.voice)},
-                          {"color", t.color},
-                          {"input", t.input},
-                          {"mute", t.mute},
-                          {"solo", t.solo},
-                          {"db", t.db},
-                          {"pan", t.pan},
-                          {"rack", rack},
-                          {"clips", clips}});
+        Obj track{{"name", t.name}, {"voice", int(t.voice)}, {"color", t.color}, {"input", t.input},
+                  {"mute", t.mute}, {"solo", t.solo},        {"db", t.db},       {"pan", t.pan},
+                  {"rack", rack},   {"clips", clips}};
+        if (!t.volume.points.empty())
+            track["volumeAutomation"] = writeCurve(t.volume);
+        if (!t.balance.points.empty())
+            track["panAutomation"] = writeCurve(t.balance);
+        tracks.append(track);
     }
     Obj doc{{"fretwork", 1},    {"rate", rate},           {"name", p.name},
             {"tempo", p.tempo}, {"master", p.master},     {"loop", p.loop},
             {"click", p.click}, {"left", double(p.left)}, {"right", double(p.right)},
             {"tracks", tracks}};
+    if (!vocals.isEmpty()) {
+        doc["fretwork"] = 2;
+        doc["vocals"] = vocals;
+    }
+    if (!comps.isEmpty()) {
+        doc["fretwork"] = 3;
+        doc["comps"] = comps;
+    }
+    if (std::any_of(p.tracks.begin(), p.tracks.end(), [](auto& t) { return t.hasAutomation(); }))
+        doc["fretwork"] = 4;
     QByteArray bytes = QJsonDocument(doc).toJson(QJsonDocument::Compact);
     if (bytes.size() > 32 * 1024 * 1024)
         fail("Session manifest exceeds 32 MiB");
@@ -239,8 +329,11 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
     if (f.size() > 32 * 1024 * 1024)
         fail("Session manifest is too large");
     Obj root = QJsonDocument::fromJson(f.readAll()).object();
-    if (root["fretwork"].toInt() != 1 || root["rate"].toInt() != rate)
+    const int version = root["fretwork"].toInt();
+    if ((version < 1 || version > 4) || root["rate"].toInt() != rate)
         fail("Unrecognized project or version");
+    const auto vocals = root["vocals"].toArray();
+    QHash<int, std::pair<const Sample*, std::shared_ptr<const VocalLayer>>> layers;
     Project p;
     p.tracks.clear();
     p.name = root["name"].toString("Untitled");
@@ -254,6 +347,25 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
         fail("Invalid loop");
     QHash<QString, std::shared_ptr<const Sample>> samples;
     QDir dir = QFileInfo(path).absoluteDir();
+    const auto comps = root["comps"].toArray();
+    QHash<int, std::shared_ptr<const Sample>> stacks;
+    auto readSource = [&](const QString& rel) {
+        if (QDir::isAbsolutePath(rel) || rel.split('/').contains(".."))
+            fail("Expected relative media path");
+        if (!samples.contains(rel)) {
+            QString src = dir.filePath(rel);
+            if (!QFileInfo(src).isFile() ||
+                !QFileInfo(src).canonicalFilePath().startsWith(dir.canonicalPath() + "/"))
+                fail("Missing or external project media: " + rel);
+            auto data = readAudio(src);
+            auto uuid = QUuid(QFileInfo(src).completeBaseName());
+            if (!uuid.isNull() && rel == QFileInfo(path).fileName() + ".media/" +
+                                             uuid.toString(QUuid::WithoutBraces) + ".wav")
+                data->id = uuid.toString(QUuid::WithoutBraces);
+            samples.insert(rel, data);
+        }
+        return samples.value(rel);
+    };
     for (auto value : root["tracks"].toArray()) {
         if (p.tracks.size() >= maxTracks)
             fail("Too many tracks");
@@ -267,6 +379,10 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
         t.mute = obj["mute"].toBool();
         t.db = number(obj["db"], -60, 12);
         t.pan = number(obj["pan"], -1, 1);
+        if (obj.contains("volumeAutomation"))
+            t.volume = readCurve(obj["volumeAutomation"].toObject(), version, -60, 12);
+        if (obj.contains("panAutomation"))
+            t.balance = readCurve(obj["panAutomation"].toObject(), version, -1, 1);
         for (auto cv : obj["clips"].toArray()) {
             auto co = cv.toObject();
             Clip c;
@@ -279,25 +395,48 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
             c.gain = number(co["gain"], -60, 24);
             c.fadeIn = frame(co["fadeIn"]);
             c.fadeOut = frame(co["fadeOut"]);
-            if (co.contains("file")) {
-                QString rel = co["file"].toString();
-                if (QDir::isAbsolutePath(rel) || rel.split('/').contains(".."))
-                    fail("Expected relative media path");
-                if (!samples.contains(rel)) {
-                    QString src = dir.filePath(rel);
-                    if (!QFileInfo(src).isFile() ||
-                        !QFileInfo(src).canonicalFilePath().startsWith(dir.canonicalPath() + "/"))
-                        fail("Missing or external project media: " + rel);
-                    auto data = readAudio(src);
-                    auto uuid = QUuid(QFileInfo(src).completeBaseName());
-                    if (!uuid.isNull() && rel == QFileInfo(path).fileName() + ".media/" +
-                                                     uuid.toString(QUuid::WithoutBraces) + ".wav")
-                        data->id = uuid.toString(QUuid::WithoutBraces);
-                    samples.insert(rel, data);
-                }
-                c.sample = samples.value(rel);
-                if (c.offset + c.length > Frame(c.sample->audio.size()))
+            if (co.contains("file") || co.contains("comp")) {
+                if (co.contains("comp")) {
+                    int id = co["comp"].toInt(-1);
+                    if (version < 3 || co.contains("file") || id < 0 || id >= comps.size())
+                        fail("Invalid comp reference");
+                    if (!stacks.contains(id)) {
+                        auto data = comps[id].toObject();
+                        CompEdit e;
+                        e.length = frame(data["length"], 1);
+                        e.fadeMs = data["fadeMs"].toInt(-1);
+                        for (auto v : data["lanes"].toArray()) {
+                            auto lane = v.toObject();
+                            e.lanes.push_back(
+                                {lane["name"].toString(), readSource(lane["file"].toString()),
+                                 frame(lane["offset"]), frame(lane["begin"]), frame(lane["end"], 1)});
+                        }
+                        for (auto v : data["parts"].toArray()) {
+                            auto a = v.toArray();
+                            if (a.size() != 3)
+                                fail("Invalid comp interval");
+                            e.parts.push_back({frame(a[0]), frame(a[1], 1), a[2].toInt(-1)});
+                        }
+                        stacks.insert(id, compSample(std::move(e)));
+                    }
+                    c.sample = stacks.value(id);
+                } else
+                    c.sample = readSource(co["file"].toString());
+                if (c.offset + c.length > c.sample->frames())
                     fail("Clip extends past its media");
+                if (co.contains("vocal")) {
+                    const int id = co["vocal"].toInt(-1);
+                    if (version < 2 || id < 0 || id >= vocals.size())
+                        fail("Invalid vocal layer reference");
+                    auto& item = layers[id];
+                    if (!item.second) {
+                        auto edit = readVocal(vocals[id].toObject(), c.sample->frames());
+                        item = {c.sample.get(), renderVoice(*c.sample, edit)};
+                    }
+                    if (item.first != c.sample.get())
+                        fail("Vocal layer belongs to different media");
+                    c.vocal = item.second;
+                }
             } else
                 for (auto nv : co["notes"].toArray()) {
                     auto a = nv.toArray();
@@ -317,13 +456,32 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
             s.state = QByteArray::fromBase64(so["state"].toString().toLatin1());
             if (s.state.size() > maxState)
                 fail("Plug-in state exceeds 8 MiB");
+            std::vector<ParameterLane> lanes;
+            QSet<int> targets;
+            if (so.contains("automation") && !so["automation"].isArray())
+                fail("Invalid insert automation");
+            int savedCount = so["values"].toArray().size();
+            for (auto v : so["automation"].toArray()) {
+                auto data = v.toObject();
+                int index = data["parameter"].toInt(-1);
+                if (index < 0 || index >= savedCount || targets.contains(index))
+                    fail("Invalid automation target");
+                targets.insert(index);
+                lanes.push_back({index, readCurve(data, version, 0, 1), data["name"].toString()});
+            }
             try {
                 if (!trusted && !d.native())
                     fail("Skipped in safe mode");
-                s = load(d, s.state);
+                auto loaded = load(d, s.state);
+                for (auto& lane : lanes)
+                    if (lane.parameter >= int(loaded.values.size()) ||
+                        (!lane.name.isEmpty() && loaded.unit->params[lane.parameter].name != lane.name))
+                        fail("Automated parameter changed. Keeping the insert offline.");
+                s = std::move(loaded);
             } catch (const std::exception& e) {
                 warnings << d.name + " — " + e.what();
             }
+            s.automation = std::move(lanes);
             int i = 0;
             for (auto v : so["values"].toArray()) {
                 float f = number(v, 0, 1);
@@ -368,8 +526,12 @@ struct Recorder::Writer {
     std::atomic<bool> done{false};
     std::thread thread;
 };
-Recorder::Recorder(QString file, int track, Frame start)
-    : worker(std::make_unique<Writer>()), path(std::move(file)), track(track), start(start) {
+Recorder::Recorder(QString file, int track, Frame start, Frame cycle)
+    : worker(std::make_unique<Writer>()), path(std::move(file)), track(track), start(start),
+      cycle(cycle) {
+    if (start < 0 || start >= maxTime || cycle < 0 || cycle > maxTime - start ||
+        (cycle && (cycle < rate / 20 || cycle > maxSample)))
+        fail("Invalid loop recording range");
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         fail("Cannot create recording directory");
     QFile output(path);
@@ -415,7 +577,7 @@ Recorder::Recorder(QString file, int track, Frame start)
 void Recorder::capture(const Track& t, const Input* in, int n) {
     if (failed.load())
         return;
-    if (frames.load() + n > maxSample || start + frames.load() + n > maxTime) {
+    if (frames.load() + n > maxSample || (!cycle && start + frames.load() + n > maxTime)) {
         failed = true;
         return;
     }

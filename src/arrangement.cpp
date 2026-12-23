@@ -1,3 +1,4 @@
+#include "comp.h"
 #include "window.h"
 #include <QInputDialog>
 #include <QMenu>
@@ -63,7 +64,15 @@ Frame Arrangement::frameAt(int px, bool snap) const {
     return snap ? w.snapped(f) : f;
 }
 int Arrangement::trackAt(int y) const {
-    return y < ruler ? -1 : (y - ruler + vertical->value()) / row;
+    if (y < ruler)
+        return -1;
+    int p = y - ruler + vertical->value();
+    if (expanded >= 0 && p >= (expanded + 1) * row) {
+        p -= int(lanes.size()) * laneHeight;
+        if (p < (expanded + 1) * row)
+            return expanded;
+    }
+    return p / row;
 }
 void Arrangement::resizeEvent(QResizeEvent*) {
     horizontal->setGeometry(sidebar, height() - 10, width() - sidebar - 10, 10);
@@ -72,17 +81,22 @@ void Arrangement::resizeEvent(QResizeEvent*) {
 }
 void Arrangement::ranges() {
     invalid = true;
-    Frame end = std::max({w.p.end() + w.p.bar() * 4, w.p.right + w.p.bar(),
-                          w.engine.position.load() + w.p.bar() * 4, w.p.bar() * 32});
+    rebuildLanes();
+    Frame end =
+        std::max({std::max(w.p.end(), w.p.automationEnd()) + w.p.bar() * 4, w.p.right + w.p.bar(),
+                  w.engine.position.load() + w.p.bar() * 4, w.p.bar() * 32});
     horizontal->setPageStep(width() - sidebar);
     horizontal->setRange(0,
                          std::max(0, int(double(end) / w.p.beat() * scale) - width() + sidebar + 12));
     vertical->setPageStep(height() - ruler);
-    vertical->setRange(0, std::max(0, int(w.p.tracks.size()) * row - height() + ruler + 12));
+    vertical->setRange(0, std::max(0, int(w.p.tracks.size()) * row + int(lanes.size()) * laneHeight -
+                                          height() + ruler + 12));
 }
 void Arrangement::fit() {
-    scale = std::clamp(
-        (width() - sidebar - 26) * double(w.p.beat()) / std::max(w.p.end(), 8 * w.p.bar()), 1., 240.);
+    scale =
+        std::clamp((width() - sidebar - 26) * double(w.p.beat()) /
+                       std::max({w.p.end(), w.p.automationEnd(), (lanes.empty() ? 8 : 1) * w.p.bar()}),
+                   1., 240.);
     ranges();
     horizontal->setValue(0);
     vertical->setValue(0);
@@ -117,7 +131,7 @@ void Arrangement::drawBackground(QPainter& g) {
     g.save();
     g.setClipRect(sidebar, ruler, W - sidebar, H - ruler);
     for (int i = 0; i < int(p.tracks.size()); ++i) {
-        int y = ruler + i * row - vertical->value();
+        int y = trackY(i);
         if (y + row < ruler || y > H)
             continue;
         g.fillRect(sidebar, y, W - sidebar, row,
@@ -136,7 +150,7 @@ void Arrangement::drawBackground(QPainter& g) {
         g.fillRect(left, ruler, right - left, H, QColor(80, 230, 190, 6));
     for (int i = 0; i < int(p.tracks.size()); ++i) {
         auto& t = p.tracks[i];
-        int y = ruler + i * row - vertical->value();
+        int y = trackY(i);
         if (y + row <= ruler || y > H)
             continue;
         auto col = color(t.color);
@@ -165,7 +179,10 @@ void Arrangement::drawBackground(QPainter& g) {
             g.fillRect(a, y + 5, r.width() + 2, 20, selected ? col.lighter(115) : col);
             g.setFont(face(11, true));
             g.setPen(QColor("#101822"));
-            g.drawText(a + 7, y + 5, std::max(1, r.width() - 9), 20, Qt::AlignVCenter, c.name);
+            auto label = c.vocal ? "♫  " + c.name : c.name;
+            if (c.sample && c.sample->takes)
+                label = QString("%1 takes   ·   ").arg(c.sample->takes->edit.lanes.size()) + label;
+            g.drawText(a + 7, y + 5, std::max(1, r.width() - 9), 20, Qt::AlignVCenter, label);
             g.setPen(col);
             int from = std::max(sidebar, r.left() + 1), to = std::min(W, r.right());
             if (c.sample) {
@@ -207,7 +224,7 @@ void Arrangement::drawBackground(QPainter& g) {
     g.setClipRect(0, ruler, sidebar, H - ruler);
     g.setRenderHint(QPainter::Antialiasing);
     for (int i = 0; i < int(p.tracks.size()); ++i) {
-        int y = ruler + i * row - vertical->value();
+        int y = trackY(i);
         if (y + row <= ruler || y > H)
             continue;
         auto& t = p.tracks[i];
@@ -220,7 +237,13 @@ void Arrangement::drawBackground(QPainter& g) {
         g.drawText(14, y + 20, QString("%1").arg(i + 1, 2, 10, QChar('0')));
         g.setFont(face(14, true));
         g.setPen(QColor("#edf1f6"));
-        g.drawText(40, y + 20, g.fontMetrics().elidedText(t.name, Qt::ElideRight, 145));
+        g.drawText(40, y + 20, g.fontMetrics().elidedText(t.name, Qt::ElideRight, 132));
+        if (expanded == i)
+            g.fillRect(174, y + 5, 26, 21, QColor("#3b5052"));
+        g.drawPixmap(
+            177, y + 6,
+            symbol("automation", t.hasAutomation() || expanded == i ? color(0) : QColor("#84909e"))
+                .pixmap(20, 20));
         g.drawPixmap(sidebar - 33, y + 6,
                      symbol(t.voice == Voice::Audio ? "wave" : "keys", col).pixmap(20, 20));
         g.setFont(face(11, true));
@@ -230,16 +253,9 @@ void Arrangement::drawBackground(QPainter& g) {
             button(g, {72, y + 30, 25, 21}, "R", t.armed, QColor("#ff6476"));
             button(g, {101, y + 30, 42, 21}, "MON", t.monitor, color(0));
         }
-        g.setFont(face(11, false, true));
-        g.setPen(QColor("#c2cbd6"));
-        g.drawText(144, y + 29, 79, 22, Qt::AlignVCenter | Qt::AlignRight,
-                   t.db <= -60 ? "−∞ dB" : QString::number(t.db, 'f', 1) + " dB");
-        g.fillRect(14, y + 63, 137, 4, QColor("#11161b"));
-        int edge = int((t.db + 60) / 72 * 137);
-        g.fillRect(14, y + 63, edge, 4, col.darker(135));
-        g.fillRect(12 + edge, y + 59, 5, 12, QColor("#dadee7"));
     }
     g.restore();
+    drawLanes(g);
     g.fillRect(0, 0, W, ruler, QColor("#20252d"));
     g.fillRect(0, ruler - 1, W, 1, QColor("#0f1216"));
     g.setFont(face(11, true));
@@ -272,6 +288,11 @@ void Arrangement::tick() {
     update(previous - 6, 0, 14, height());
     update(current - 6, 0, 14, height());
     update(162, ruler, 61, height() - ruler);
+    for (int i = 0; i < int(w.p.tracks.size()); ++i)
+        if (w.p.tracks[i].volume.active())
+            update(10, trackY(i) + 28, 215, 46);
+    for (int k = 0; k < int(lanes.size()); ++k)
+        update(10, laneY(k) + 33, 212, 30);
 }
 void Arrangement::paintEvent(QPaintEvent*) {
     if (invalid || background.devicePixelRatio() != devicePixelRatioF()) {
@@ -287,19 +308,34 @@ void Arrangement::paintEvent(QPaintEvent*) {
     g.drawPixmap(0, 0, background);
     int W = width(), H = height();
     g.setClipRect(0, ruler, sidebar, H - ruler);
-    for (int i = 0; i < int(w.p.tracks.size()); ++i) {
-        int y = ruler + i * row - vertical->value();
-        if (y + row > ruler && y < H)
-            drawMeter(g, {162, y + 62, 61, 6}, w.peaks[i]);
-    }
     auto pos = w.engine.position.load();
+    g.setFont(face(11, false, true));
+    for (int i = 0; i < int(w.p.tracks.size()); ++i) {
+        int y = trackY(i);
+        if (y + row <= ruler || y >= H)
+            continue;
+        auto& t = w.p.tracks[i];
+        float db = t.volume.at(pos, t.db);
+        g.setPen(t.volume.active() ? color(0) : QColor("#c2cbd6"));
+        g.drawText(144, y + 29, 79, 22, Qt::AlignVCenter | Qt::AlignRight,
+                   db <= -60 ? "−∞ dB" : QString::number(db, 'f', 1) + " dB");
+        g.fillRect(14, y + 63, 137, 4, QColor("#11161b"));
+        int edge = int((db + 60) / 72 * 137);
+        g.fillRect(14, y + 63, edge, 4, color(t.color).darker(135));
+        g.fillRect(12 + edge, y + 59, 5, 12, QColor("#dadee7"));
+        drawMeter(g, {162, y + 62, 61, 6}, w.peaks[i]);
+    }
+    drawLaneValues(g);
     if (w.take) {
         g.setClipRect(sidebar, ruler, W - sidebar, H - ruler);
-        int y = ruler + w.take->track * row - vertical->value();
+        int y = trackY(w.take->track);
         int a = std::max(sidebar, x(w.take->start)), b = x(pos);
         g.fillRect(a, y + 5, b - a, row - 10, QColor(250, 75, 96, 115));
         g.setPen(Qt::white);
-        g.drawText(a + 10, y + row / 2, "Recording  " + clockText(w.take->frames));
+        auto frames = w.take->frames.load();
+        auto text =
+            w.take->cycle ? QString("Take %1    ·    ").arg(1 + frames / w.take->cycle) : "Recording  ";
+        g.drawText(a + 10, y + row / 2, text + clockText(frames));
     }
     g.setClipRect(sidebar, 0, W - sidebar, H);
     int px = x(pos);
@@ -331,9 +367,17 @@ void Arrangement::mousePressEvent(QMouseEvent* e) {
     }
     if (i < 0 || i >= int(p.tracks.size()))
         return;
+    if (int lane = laneAt(my); lane >= 0) {
+        pressLane(lane, e);
+        return;
+    }
     auto& t = p.tracks[i];
-    int y = my - ruler + vertical->value() - i * row;
+    int y = my - trackY(i);
     if (mx < sidebar) {
+        if (mx >= 172 && mx <= 202 && y <= 28 && e->button() == Qt::LeftButton) {
+            showAutomation(i);
+            return;
+        }
         w.select(i);
         if (e->button() == Qt::RightButton) {
             w.trackMenu(i, e->globalPos());
@@ -399,7 +443,17 @@ void Arrangement::mouseMoveEvent(QMouseEvent* e) {
     if (w.take)
         return;
     int mx = e->x();
+    if (drag == Point) {
+        movePoint(e);
+        return;
+    }
     if (drag == None) {
+        if (int lane = laneAt(e->y()); lane >= 0) {
+            setCursor(mx < sidebar                   ? Qt::PointingHandCursor
+                      : pointAt(lane, e->pos()) >= 0 ? Qt::SizeAllCursor
+                                                     : Qt::CrossCursor);
+            return;
+        }
         int i = trackAt(e->y());
         bool trim = false;
         if (mx >= sidebar && i >= 0 && i < int(w.p.tracks.size()))
@@ -437,7 +491,7 @@ void Arrangement::mouseMoveEvent(QMouseEvent* e) {
             c->offset = original.offset + c->start - original.start;
             c->length = original.end() - c->start;
         } else {
-            auto limit = c->sample ? Frame(c->sample->audio.size()) - c->offset : maxTime - c->start;
+            auto limit = c->sample ? c->sample->frames() - c->offset : maxTime - c->start;
             c->length =
                 std::clamp(frameAt(mx) - c->start, Frame(1), std::min(limit, maxTime - c->start));
         }
@@ -445,6 +499,11 @@ void Arrangement::mouseMoveEvent(QMouseEvent* e) {
     w.modified();
 }
 void Arrangement::mouseReleaseEvent(QMouseEvent*) {
+    if (drag == Point) {
+        resetEditing();
+        w.refresh(false);
+        return;
+    }
     if (changed)
         w.refresh();
     changed = false;
@@ -459,8 +518,13 @@ void Arrangement::mouseDoubleClickEvent(QMouseEvent* e) {
     int i = trackAt(e->y());
     if (i < 0 || i >= int(w.p.tracks.size()))
         return;
+    if (int lane = laneAt(e->y()); lane >= 0) {
+        if (e->x() >= sidebar && e->button() == Qt::LeftButton)
+            editPoint(lane, e->pos());
+        return;
+    }
     if (e->x() < sidebar) {
-        if ((e->y() - ruler + vertical->value()) % row > 29)
+        if (e->y() - trackY(i) > 29 || (e->x() >= 172 && e->x() <= 202))
             return;
         auto name =
             QInputDialog::getText(this, "Track name", "Name", QLineEdit::Normal, w.track().name);
@@ -473,7 +537,9 @@ void Arrangement::mouseDoubleClickEvent(QMouseEvent* e) {
         if (!w.clip())
             w.newPattern();
         w.tabs->setCurrentIndex(1);
-    } else if (!w.clip())
+    } else if (w.clip() && w.clip()->sample && w.clip()->sample->takes)
+        w.editComp();
+    else if (!w.clip())
         w.importAudio();
 }
 void Arrangement::wheelEvent(QWheelEvent* e) {

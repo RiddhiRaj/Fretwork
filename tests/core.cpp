@@ -255,6 +255,21 @@ static void plugins(const QStringList& args, const QTemporaryDir& dir) {
             render(p, 100, block, nullptr, out, true, false, true);
             CHECK(near(out[0].l, .02f * val) && near(out[100].r, -.02f * val));
         }
+        Automation level;
+        level.put(0, 0);
+        level.put(256, 1);
+        level.put(301, .125f);
+        slot.automation.push_back({0, level, "Gain"});
+        Stereo curve[block], split[block];
+        render(p, 0, block, nullptr, curve, true, false, true);
+        render(p, 0, 157, nullptr, split, true, false, true);
+        render(p, 157, block - 157, nullptr, split + 157, true, false, false);
+        for (int i = 0; i < block; ++i) {
+            CHECK(near(curve[i].l, split[i].l) && near(curve[i].r, split[i].r));
+            float gain = i >= 301 ? .125f : i >= 256 ? 1.f : float(i / 64) * .25f;
+            CHECK(near(curve[i].l, .0002f * i * gain) && near(curve[i].r, -.0001f * i * gain));
+        }
+        CHECK(slot.values[0] == 1.f);
         Engine engine;
         engine.captureState(p);
         if (d.format == "CLAP" || d.format == "VST3")
@@ -265,12 +280,17 @@ static void plugins(const QStringList& args, const QTemporaryDir& dir) {
         QStringList warnings;
         auto safe = readProject(file, false, warnings);
         CHECK(warnings.size() == 1 && !safe.tracks[0].rack[0].unit);
+        CHECK(safe.tracks[0].rack[0].automation.at(0).curve.points == level.points);
         writeProject(safe, file);
         warnings.clear();
         auto loaded = readProject(file, true, warnings);
         CHECK(warnings.empty() && loaded.tracks[0].rack[0].unit);
         CHECK(near(loaded.tracks[0].rack[0].values[0], .32f));
         CHECK(loaded.tracks[0].rack[0].unit->state() == slot.state);
+        CHECK(loaded.tracks[0].rack[0].automation.at(0).curve.points == level.points);
+        render(loaded, 0, block, nullptr, split, true, false, true);
+        for (int i = 0; i < block; ++i)
+            CHECK(near(curve[i].l, split[i].l));
     }
 #ifdef FW_LEGACY_VST
     CHECK(formats.count("VST2") == 1);

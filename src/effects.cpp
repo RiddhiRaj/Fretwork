@@ -41,13 +41,50 @@ class Builtin final : public Plugin {
         filled = 0;
     }
     int filled = 0;
-    void process(float* l, float* r, int n, std::span<const float> p, const Context&) override {
-        const float a = p[0], b = p[1], c = p.size() > 2 ? p[2] : 0;
-        const float bass = amp(30 * a - 15), mid = amp(30 * b - 15), treble = amp(30 * c - 15);
-        const float threshold = amp(mode == Gate ? (-59 + 54 * a) : (-42 + 42 * a));
-        const float release = 1 / (rate * (.015f + b * .25f));
-        const int time = 2400 + int(40000 * a);
+    void process(float* l, float* r, int n, std::span<const float> p, const Context& ctx) override {
+        if (ctx.automation.empty()) {
+            run<false>(l, r, n, p, nullptr, false);
+            return;
+        }
+        alignas(64) float curves[4][block];
+        bool sweepTime = false;
+        for (size_t j = 0; j < p.size(); ++j)
+            std::fill_n(curves[j], n, p[j]);
+        for (auto& lane : ctx.automation) {
+            int j = lane.parameter;
+            if (j == 0 && lane.curve.active())
+                sweepTime = true;
+            if (ctx.playing)
+                lane.curve.fill(ctx.position, {curves[j], size_t(n)}, p[j]);
+            else
+                std::fill_n(curves[j], n, lane.curve.at(ctx.position, p[j]));
+        }
+        run<true>(l, r, n, p, curves, sweepTime);
+    }
+    template <bool automated>
+    void run(float* l, float* r, int n, std::span<const float> p, const float (*curves)[block],
+             bool sweepTime) {
+        float a = p[0], b = p[1], c = p.size() > 2 ? p[2] : 0, mix = p.size() > 3 ? p[3] : 0;
+        float bass = amp(30 * a - 15), mid = amp(30 * b - 15), treble = amp(30 * c - 15);
+        float threshold = amp(mode == Gate ? (-59 + 54 * a) : (-42 + 42 * a));
+        float release = 1 / (rate * (.015f + b * .25f));
         for (int i = 0; i < n; ++i) {
+            if constexpr (automated) {
+                a = curves[0][i];
+                b = curves[1][i];
+                if (p.size() > 2)
+                    c = curves[2][i];
+                if (mode == Amp)
+                    mix = curves[3][i];
+                if (mode == Eq) {
+                    bass = amp(30 * a - 15);
+                    mid = amp(30 * b - 15);
+                    treble = amp(30 * c - 15);
+                } else if (mode == Gate || mode == Comp) {
+                    threshold = amp(mode == Gate ? (-59 + 54 * a) : (-42 + 42 * a));
+                    release = 1 / (rate * (.015f + b * .25f));
+                }
+            }
             float x = l[i], y = r[i];
             switch (mode) {
             case Amp:
@@ -58,7 +95,7 @@ class Builtin final : public Plugin {
                     if (mode == Amp) {
                         float clip = std::tanh((v - .78f * low[ch]) * (1 + 45 * a * a));
                         high[ch] += (.09f + .62f * b) * (clip - high[ch]);
-                        v += p[3] * (c * high[ch] - v);
+                        v += mix * (c * high[ch] - v);
                     } else {
                         high[ch] += .33f * (v - high[ch]);
                         v = low[ch] * bass + (high[ch] - low[ch]) * mid + (v - high[ch]) * treble;
@@ -91,7 +128,17 @@ class Builtin final : public Plugin {
                                : delay[(head + int(delay.size()) - samples) % delay.size()];
                 };
                 if (mode == Echo) {
+                    float samples = 40000 * a;
+                    int time = 2400 + int(samples);
                     auto z = tap(time);
+                    if constexpr (automated) {
+                        // A fractional tap avoids integer jumps when sweeping delay time.
+                        if (sweepTime) {
+                            auto next = tap(time + 1);
+                            float fraction = samples - int(samples);
+                            z = {std::lerp(z.l, next.l, fraction), std::lerp(z.r, next.r, fraction)};
+                        }
+                    }
                     delay[head] = {x + z.r * b * .88f, y + z.l * b * .88f};
                     x += z.l * c;
                     y += z.r * c;

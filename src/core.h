@@ -1,5 +1,6 @@
 #pragma once
 #include <QStringList>
+#include <QVector>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -18,6 +19,7 @@ constexpr int maxTracks = 96;
 constexpr int maxInputs = 8;
 constexpr int maxState = 8 * 1024 * 1024;
 constexpr Frame maxTime = Frame{rate} * 60 * 60 * 12;
+constexpr Frame maxSample = Frame{rate} * 60 * 40;
 constexpr float pi = 3.14159265358979323846f;
 constexpr int peakStep = 128;
 inline float amp(float db) {
@@ -31,10 +33,14 @@ struct Stereo {
 };
 static_assert(sizeof(Stereo) == 2 * sizeof(float));
 using Input = std::array<float, maxInputs>;
+struct TakeStack;
 struct Sample {
     QString id;
     std::vector<Stereo> audio;
     std::vector<float> peaks;
+    std::shared_ptr<const TakeStack> takes;
+    Frame frames() const;
+    std::span<const Stereo> region(Frame from, Frame length, std::vector<Stereo>& storage) const;
     void index();
     float peak(Frame from, Frame to) const;
 };
@@ -43,6 +49,7 @@ struct Note {
     int pitch;
     float velocity;
 };
+struct VocalLayer;
 struct Clip {
     QString name;
     Frame start = 0, length = 0, offset = 0;
@@ -50,6 +57,7 @@ struct Clip {
     std::vector<Note> notes;
     float gain = 0;
     Frame fadeIn = 0, fadeOut = 0;
+    std::shared_ptr<const VocalLayer> vocal;
     Frame end() const { return start + length; }
 };
 struct Key {
@@ -62,11 +70,33 @@ struct Keys {
     int size = 0;
     void push(Key e);
 };
+// Points use session frames and the control's own units (dB, pan, or 0..1).
+struct Automation {
+    enum Shape { Linear, Smooth, Hold };
+    struct Point {
+        Frame frame;
+        float value;
+        bool operator==(const Point&) const = default;
+    };
+    QVector<Point> points;
+    Shape shape = Linear;
+    bool enabled = true;
+    bool active() const { return enabled && !points.empty(); }
+    int put(Frame frame, float value);
+    float at(Frame frame, float fallback) const;
+    void fill(Frame frame, std::span<float> output, float fallback) const;
+};
+struct ParameterLane {
+    int parameter;
+    Automation curve;
+    QString name;
+};
 struct Context {
     Frame position;
     float tempo;
     bool playing;
     const Keys& keys;
+    std::span<const ParameterLane> automation{};
 };
 struct Param {
     QString name;
@@ -75,6 +105,7 @@ struct Param {
 struct Plugin {
     QString name;
     std::vector<Param> params;
+    std::vector<float> parameterScratch;
     bool instrument = false;
     virtual ~Plugin() = default;
     virtual void process(float* l, float* r, int n, std::span<const float> values,
@@ -93,6 +124,8 @@ struct Slot {
     std::vector<float> values;
     bool bypass = false;
     QByteArray state;
+    std::vector<ParameterLane> automation;
+    void process(float* l, float* r, int n, const Context&) const;
 };
 enum class Voice { Audio, Keys, Bass, Kit };
 struct Track {
@@ -103,6 +136,8 @@ struct Track {
     float db = 0, pan = 0;
     std::vector<Clip> clips;
     std::vector<Slot> rack;
+    Automation volume, balance;
+    bool hasAutomation() const;
     Stereo source(const Input& in) const {
         return input < 0 ? Stereo{in[0], in[1]} : Stereo{in[input], in[input]};
     }
@@ -117,6 +152,7 @@ struct Project {
     Frame beat() const { return std::llround(60. * rate / tempo); }
     Frame bar() const { return beat() * 4; }
     Frame end() const;
+    Frame automationEnd() const;
     void setTempo(int bpm);
 };
 struct Selection {
@@ -124,6 +160,9 @@ struct Selection {
 };
 void splitClip(Track&, int index, Frame cut);
 Project demo();
+Project vocalDemo();
+Project compDemo();
+Project automationDemo();
 std::shared_ptr<Sample> readAudio(const QString&);
 void writeBytes(const QString& path, const QByteArray& bytes);
 std::vector<Track> readMidi(const QString&, Frame beat, Frame start);
@@ -150,7 +189,7 @@ struct Meters {
     std::atomic<float> left{0}, right{0}, input{0};
 };
 void render(const Project&, Frame pos, int n, const Input* in, Stereo* output, bool playing, bool click,
-            bool restart, Meters* meters = nullptr);
+            bool restart, Meters* meters = nullptr, int recordingTrack = -1);
 void resetPlugins(const Project&);
 
 template <class T, size_t capacity> class Ring {
@@ -231,9 +270,10 @@ class Recorder {
     const QString path;
     const int track;
     const Frame start;
+    const Frame cycle;
     std::atomic<bool> failed{false};
     std::atomic<Frame> frames{0};
-    Recorder(QString file, int track, Frame start);
+    Recorder(QString file, int track, Frame start, Frame cycle = 0);
     ~Recorder();
     void capture(const Track&, const Input*, int n);
     void finish();

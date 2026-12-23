@@ -1,3 +1,4 @@
+#include "comp.h"
 #include "core.h"
 #include <random>
 namespace fw {
@@ -120,6 +121,153 @@ Project demo() {
     p.tracks.push_back(bass);
     p.tracks.push_back(drums);
     p.tracks.push_back(keys);
+    return p;
+}
+
+Project compDemo() {
+    Project p = demo();
+    p.name = "Copper Sky · Takes";
+    auto beat = p.beat();
+    p.right = beat * 16;
+    for (auto& t : p.tracks) {
+        std::erase_if(t.clips, [&](const Clip& c) { return c.start >= p.right; });
+    }
+    auto& lead = p.tracks[0];
+    lead.name = "Lead guitar";
+    lead.rack.clear();
+    CompEdit e;
+    e.length = p.right;
+    const int melody[][8] = {{69, 72, 76, 74, 72, 71, 69, 64},
+                             {72, 69, 72, 76, 77, 76, 72, 69},
+                             {67, 72, 76, 79, 76, 74, 72, 67},
+                             {67, 71, 74, 79, 77, 74, 71, 67}};
+    std::minstd_rand rng(753);
+    QStringList styles = {"Long bends", "Up the neck", "Double stops", "Late pickup"};
+    for (int k = 0; k < 4; ++k) {
+        auto s = std::make_shared<Sample>();
+        s->audio.resize(e.length);
+        for (int j = 0; j < 32; ++j) {
+            if ((j + 2 * k) % 7 == 3 || (k == 0 && j % 3 == 1) || (k == 3 && j % 8 == 0))
+                continue;
+            int pitch = melody[j / 8][(j + k) % 8] + (k == 1 ? 12 : 0);
+            double freq = 440 * std::exp2((pitch - 69) / 12.);
+            int length = beat * (j % 4 ? 1 : 2);
+            int first = j * beat / 2 + (k == 3 ? 2400 : 0);
+            double phase = 0;
+            double gain = .18 + .13 * rng() / rng.max();
+            for (int i = 0; i < length && first + i < e.length; ++i) {
+                double t = double(i) / rate;
+                phase += 2 * pi * freq / rate *
+                         (1 + .004 * std::sin(t * 34) + (k == 0 ? .085 * std::min(t * 6, 1.) : 0));
+                double v = std::sin(phase) + .35 * std::sin(2 * phase) + .19 * std::sin(3 * phase);
+                if (k == 2)
+                    v += .55 * std::sin(1.5 * phase);
+                float y = float(gain * v * std::exp(-t * (4 + k)) *
+                                std::min({1., i / 115., (length - i) / 800.}));
+                s->audio[first + i].l += y;
+                s->audio[first + i].r += y;
+            }
+        }
+        s->index();
+        e.lanes.push_back({styles[k], s, 0, 0, e.length});
+    }
+    chooseTake(e, 0, 0, e.length);
+    chooseTake(e, 2, 3 * beat, 7 * beat);
+    chooseTake(e, 1, 7 * beat, 10 * beat);
+    chooseTake(e, 3, 12 * beat, e.length);
+    Clip clip;
+    clip.name = "Copper Sky · Solo";
+    clip.length = e.length;
+    clip.sample = compSample(std::move(e));
+    lead.clips.push_back(clip);
+    return p;
+}
+Project automationDemo() {
+    Project p = compDemo();
+    p.name = "Copper Sky · Motion";
+    auto& lead = p.tracks.front();
+    const auto beat = p.beat();
+    auto curve = [beat](Automation::Shape shape, std::initializer_list<std::pair<int, float>> values) {
+        Automation result;
+        result.shape = shape;
+        for (auto [at, value] : values)
+            result.put(beat * at, value);
+        return result;
+    };
+    lead.volume = curve(Automation::Linear,
+                        {{0, -32}, {2, -1}, {4, -4}, {6, 0}, {8, -9}, {10, -3}, {14, -1}, {16, -32}});
+    lead.balance = curve(Automation::Smooth,
+                         {{0, 0}, {3, -.84f}, {6, .8f}, {8, 0}, {10, -.66f}, {13, .85f}, {16, 0}});
+    auto fx = builtins();
+    auto drive = load(fx[0]), room = load(fx[5]);
+    drive.automation.push_back(
+        {0,
+         curve(Automation::Smooth,
+               {{0, .05f}, {4, .12f}, {6, .65f}, {8, .22f}, {10, .28f}, {13, .86f}, {16, .05f}}),
+         "Drive"});
+    room.automation.push_back({2,
+                               curve(Automation::Hold, {{0, .12f},
+                                                        {3, .65f},
+                                                        {4, .18f},
+                                                        {7, .76f},
+                                                        {8, .12f},
+                                                        {12, .42f},
+                                                        {14, .88f},
+                                                        {16, .12f}}),
+                               "Mix"});
+    lead.rack = {std::move(drive), std::move(room)};
+    return p;
+}
+Project vocalDemo() {
+    // A synthetic vowel line with slightly sharp and flat notes, scoops and vibrato.
+    Project p;
+    p.name = "Afterglow";
+    p.tempo = 96;
+    auto beat = p.beat();
+    auto& track = p.tracks.front();
+    track.name = "Vocal";
+    Clip c;
+    c.name = "Afterglow   ·   Synthetic voice";
+    p.right = c.length = beat * 10;
+    auto source = std::make_shared<Sample>();
+    source->audio.resize(c.length);
+    struct Tone {
+        double start, duration, midi;
+    };
+    for (auto tone : std::array<Tone, 8>{{{.25, 1.36, 57.31},
+                                          {1.68, .75, 59.76},
+                                          {2.49, 1.42, 62.42},
+                                          {4, .92, 64.35},
+                                          {5, .88, 66.69},
+                                          {6, 1.14, 63.61},
+                                          {7.22, .63, 62.33},
+                                          {7.91, 1.88, 59.64}}}) {
+        double phase = 0;
+        int length = int(beat * tone.duration);
+        std::array<double, 20> weights{};
+        for (int h = 1; h <= int(weights.size()); ++h) {
+            double hz = 440 * std::exp2((tone.midi - 69) / 12) * h;
+            auto vowel = [&](double f, double width) {
+                return std::exp(-std::pow((hz - f) / width, 2));
+            };
+            weights[h - 1] =
+                .19 / h + .14 * vowel(710, 140) + .08 * vowel(1120, 150) + .027 * vowel(2600, 220);
+        }
+        for (int k = 0; k < length; ++k) {
+            double t = k / double(rate);
+            double midi =
+                tone.midi - .55 * std::exp(-t * 20) + .22 * std::sin(32 * t) * std::min(1., t * 3);
+            phase += 2 * pi * 440 * std::exp2((midi - 69) / 12) / rate;
+            double v = 0;
+            for (int h = 1; h <= int(weights.size()); ++h)
+                v += weights[h - 1] * std::sin(phase * h);
+            float x = float(v * std::min({1., k / 2400., (length - k) / 4500.}));
+            source->audio[int(tone.start * beat) + k] = {x, x};
+        }
+    }
+    source->index();
+    c.sample = source;
+    track.clips.push_back(c);
     return p;
 }
 } // namespace fw

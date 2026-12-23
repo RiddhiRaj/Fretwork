@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Install Fretwork's optional CREPE Full worker and weights into a local build."""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "third_party" / "crepe"))
+from pack import pack, SOURCES
+
+URL = ("https://raw.githubusercontent.com/maxrmorrison/torchcrepe/"
+       "19e2ec3d494c0797a5ff2a11408ec5838fba6681/torchcrepe/assets/full.pth")
+
+
+def torch_root(args, build):
+    if args.torch_root:
+        return args.torch_root.resolve()
+    spec = importlib.util.find_spec("torch")
+    if spec and spec.origin:
+        return Path(spec.origin).resolve().parent
+    cache = build / "CMakeCache.txt"
+    if cache.exists():
+        for line in cache.read_text().splitlines():
+            if line.startswith("TORCH_ROOT:PATH="):
+                return Path(line.partition("=")[2])
+    raise ValueError("Install a CUDA or CPU build of PyTorch, or use --torch-root /path/to/libtorch")
+
+
+def install(args):
+    build = args.build.resolve() / "crepe-full"
+    root = torch_root(args, build)
+    if not (root / "include" / "ATen" / "ATen.h").is_file():
+        raise ValueError(f"Missing LibTorch headers in {root}")
+    subprocess.run(["cmake", "-S", ROOT / "optional" / "crepe-full", "-B", build,
+                    "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DTORCH_ROOT={root}"], check=True)
+    subprocess.run(["cmake", "--build", build], check=True)
+    target = build / "crepe-full.f32"
+    if args.weights:
+        pack(args.weights, "full", target)
+    else:
+        print("Downloading the pinned torchcrepe Full checkpoint (89 MB)…", flush=True)
+        with tempfile.TemporaryDirectory(dir=build) as tmp:
+            archive = Path(tmp) / "full.pth"
+            with urllib.request.urlopen(URL, timeout=60) as remote, archive.open("wb") as out:
+                while data := remote.read(1024 * 1024):
+                    if out.tell() + len(data) > SOURCES["full"][0]:
+                        raise ValueError("Unexpected checkpoint size")
+                    out.write(data)
+            pack(archive, "full", target)
+    print(f"Installed CREPE Full at {build}", flush=True)
+    app = build.parent / "fretwork"
+    if app.is_file():
+        subprocess.run([app, "--check-pitch"], check=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--weights", type=Path, help="Local full.pth for offline installation")
+    parser.add_argument("--torch-root", type=Path, default=os.environ.get("TORCH_ROOT"),
+                        help="Directory containing LibTorch include/ and lib/")
+    parser.add_argument("--build", type=Path, default=ROOT / "build", help="Fretwork build directory")
+    try:
+        install(parser.parse_args())
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"CREPE Full setup failed. {exc}")

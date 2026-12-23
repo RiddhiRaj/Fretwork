@@ -22,7 +22,36 @@ class Window;
 class Arrangement : public QWidget {
     Window& w;
     QScrollBar *horizontal, *vertical;
-    enum Drag { None, Move, TrimLeft, TrimRight, Volume, Loop, Seek } drag = None;
+    enum Drag { None, Move, TrimLeft, TrimRight, Volume, Loop, Seek, Point } drag = None;
+    struct Lane {
+        int slot, parameter, index = -1;
+        bool volume() const { return slot < 0 && parameter == 0; }
+        bool pan() const { return slot < 0 && parameter == 1; }
+        float minimum() const { return volume() ? -60.f : pan() ? -1.f : 0.f; }
+        float maximum() const { return volume() ? 12.f : 1.f; }
+        Automation& curve(Track&) const;
+        QString title(const Track&) const;
+        QString display(float value) const;
+        float manual(const Track&) const;
+        int pixel(float value) const;
+        float value(int pixel) const;
+    };
+    int expanded = -1, dragLane = -1, dragPoint = -1;
+    std::vector<Lane> lanes;
+    QPoint press;
+    float originalValue = 0;
+    void rebuildLanes();
+    int trackY(int i) const;
+    int laneY(int i) const;
+    int laneAt(int y) const;
+    void drawLanes(QPainter&);
+    void drawLaneValues(QPainter&);
+    int pointAt(int lane, QPoint) const;
+    void pressLane(int lane, QMouseEvent*);
+    void movePoint(QMouseEvent*);
+    void editPoint(int lane, QPoint);
+    void chooseLane(QPoint);
+    void clearLane(int lane);
     Frame anchor = 0;
     Clip original;
     bool changed = false;
@@ -43,6 +72,7 @@ class Arrangement : public QWidget {
 
   public:
     static constexpr int sidebar = 238, row = 82, ruler = 40;
+    static constexpr int laneHeight = 96;
     double scale = 38;
     explicit Arrangement(Window&);
     void ranges();
@@ -50,6 +80,9 @@ class Arrangement : public QWidget {
     void fit();
     void zoom(double factor, int focal = -1);
     void follow();
+    void showAutomation(int track, int slot = -1, int parameter = -1);
+    bool showingAutomation(int track) const { return expanded == track; }
+    void resetEditing(bool closeLanes = false);
 };
 class Roll : public QWidget {
     Window& w;
@@ -92,6 +125,8 @@ class Window : public QMainWindow {
     float left = 0, right = 0, input = 0;
     QWidget* meter;
     QPushButton* add;
+    QPushButton* automationButton = nullptr;
+    std::vector<std::function<void(Frame)>> controlReaders;
     int tick = 0;
     void build();
     void menus();
@@ -121,6 +156,11 @@ class Window : public QMainWindow {
     void splitClipHere();
     void configure();
     void tune();
+    void editVocals();
+    void editComp();
+    void importTakes(QStringList files = {});
+    void recordTakes();
+    void startRecording(bool cycle);
     void togglePlay();
     void stop(bool rewind = false);
     void recording();

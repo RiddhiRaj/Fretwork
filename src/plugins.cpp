@@ -354,6 +354,8 @@ Slot load(const Descriptor& d, const QByteArray& state) {
         fail("Unsupported format " + d.format);
     for (auto& param : s.unit->params)
         s.values.push_back(std::isfinite(param.initial) ? std::clamp(param.initial, 0.f, 1.f) : 0);
+    if (!d.native())
+        s.unit->parameterScratch.resize(s.values.size());
     return s;
 }
 } // namespace fw

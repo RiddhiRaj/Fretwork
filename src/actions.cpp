@@ -1,3 +1,4 @@
+#include "comp.h"
 #include "window.h"
 #include <QtWidgets>
 
@@ -23,6 +24,8 @@ void Window::refresh(bool rebuild) {
     tempo->setValue(p.tempo);
     master->setToolTip(QString("Master   %1 dB").arg(p.master, 0, 'f', 1));
     tempo->setEnabled(!take);
+    loop->setEnabled(!take);
+    automationButton->setEnabled(!take);
     play->setChecked(engine.playing);
     record->setChecked(bool(take));
     play->setIcon(engine.playing ? symbol("pause", color(0)) : symbol("play", "#15231f"));
@@ -56,6 +59,7 @@ void Window::history(bool forward) {
     if (source.empty())
         return;
     auto& dest = forward ? undo : redo;
+    view->resetEditing();
     dest.push_back(p);
     p = std::move(source.back());
     source.pop_back();
@@ -106,6 +110,8 @@ void Window::trackMenu(int index, QPoint global) {
     if (take)
         return;
     QMenu menu;
+    menu.addAction(view->showingAutomation(index) ? "Hide automation lanes" : "Show automation lanes",
+                   [this, index] { view->showAutomation(index); });
     menu.addAction("Rename…", [this, index] {
         auto name = QInputDialog::getText(this, "Rename track", "Name", QLineEdit::Normal,
                                           p.tracks[index].name);
@@ -130,6 +136,7 @@ void Window::trackMenu(int index, QPoint global) {
         if (index + d >= 0 && index + d < int(p.tracks.size()))
             menu.addAction(d < 0 ? "Move up" : "Move down", [this, index, d] {
                 remember();
+                view->resetEditing(true);
                 std::swap(p.tracks[index], p.tracks[index + d]);
                 sel.track = index + d;
                 modified(true);
@@ -137,6 +144,7 @@ void Window::trackMenu(int index, QPoint global) {
     if (p.tracks.size() > 1)
         menu.addAction("Remove track", [this, index] {
             remember();
+            view->resetEditing(true);
             p.tracks.erase(p.tracks.begin() + index);
             sel = {std::min(index, int(p.tracks.size()) - 1), -1};
             modified(true);
@@ -166,6 +174,8 @@ void Window::clipMenu(QPoint global) {
     menu.addAction("Duplicate", this, &Window::duplicate);
     menu.addAction("Split at playhead", this, &Window::splitClipHere);
     if (c->sample) {
+        menu.addAction("Edit take lanes…", this, &Window::editComp);
+        menu.addAction("Edit vocal pitch…", this, &Window::editVocals);
         menu.addAction("Clip gain…", [this, c] {
             bool ok = false;
             double gain =
@@ -276,9 +286,42 @@ void Window::stop(bool rewind) {
         protect([&] {
             if (finished->frames == 0)
                 fail("No frames captured. Check the input device.");
+            auto source = readAudio(finished->path);
+            if (finished->cycle) {
+                sel.track = finished->track;
+                auto& clips = track().clips;
+                int match = -1;
+                for (int i = int(clips.size()) - 1; i >= 0; --i) {
+                    auto& c = clips[i];
+                    if (c.sample && c.start == finished->start && c.length == finished->cycle) {
+                        match = i;
+                        break;
+                    }
+                }
+                auto e = loopTakes(source, finished->cycle, config.offset,
+                                   match >= 0 ? clipTakes(clips[match]) : CompEdit{},
+                                   match >= 0 ? clips[match].offset : 0);
+                int count = int(e.lanes.size());
+                auto sample = compSample(std::move(e));
+                remember();
+                if (match < 0) {
+                    Clip c;
+                    c.name = track().name + " comp";
+                    c.start = finished->start;
+                    c.length = finished->cycle;
+                    match = int(clips.size());
+                    clips.push_back(c);
+                }
+                clips[match].sample = std::move(sample);
+                sel.clip = match;
+                modified();
+                message(QString("%1 take lanes saved    ·    Press C to comp    ·    ").arg(count) +
+                        finished->path);
+                return;
+            }
             Clip c;
             c.name = QFileInfo(finished->path).completeBaseName();
-            c.sample = readAudio(finished->path);
+            c.sample = std::move(source);
             Frame start = finished->start - config.offset;
             c.start = std::max(Frame(0), start);
             c.offset = std::max(Frame(0), -start);
@@ -309,8 +352,19 @@ void Window::stop(bool rewind) {
     refresh();
 }
 void Window::recording() {
+    startRecording(false);
+}
+void Window::recordTakes() {
+    startRecording(true);
+}
+void Window::startRecording(bool cycle) {
     if (take) {
         stop();
+        return;
+    }
+    if (cycle && (!p.loop || p.right - p.left < rate / 20 || p.right - p.left > maxSample)) {
+        message(
+            "Shift-drag the ruler to mark a loop between 50 ms and 40 minutes, then press Shift+R.");
         return;
     }
     refresh(false);
@@ -336,14 +390,17 @@ void Window::recording() {
     }
     QString name = "Take " + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + ".wav";
     protect([&] {
-        returnTo = engine.position;
-        take = std::make_unique<Recorder>(sessionsDir() + "/Takes/" + name, index, returnTo);
+        returnTo = cycle ? p.left : engine.position.load();
+        take = std::make_unique<Recorder>(sessionsDir() + "/Takes/" + name, index, returnTo,
+                                          cycle ? p.right - p.left : 0);
         sel = {index, -1};
         track().armed = true;
         startDrops = device.dropouts();
         engine.publish(p);
         engine.startTake(*take);
-        message("Recording dry input    ·    " + name + "    ·    Loop suspended during capture");
+        message(cycle
+                    ? "Recording takes    ·    Each pass adds a lane    ·    R to finish"
+                    : "Recording dry input    ·    " + name + "    ·    Loop suspended during capture");
         refresh();
     });
 }
@@ -388,6 +445,7 @@ bool Window::save(bool as) {
     }
 }
 void Window::replace(Project project, QString file, bool demo) {
+    view->resetEditing(true);
     engine.playing = false;
     engine.seek(0);
     returnTo = 0;

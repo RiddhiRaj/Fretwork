@@ -1,4 +1,6 @@
+#include "comp.h"
 #include "core.h"
+#include "vocal.h"
 #include <chrono>
 #include <thread>
 #if defined(__SSE__)
@@ -50,23 +52,37 @@ void synth(Voice voice, const Note& note, Frame off, int count, float* l, float*
     }
 }
 void mixClip(const Clip& c, Voice voice, Frame pos, int n, float* l, float* r, bool external,
-             bool restart, Keys& keys) {
+             bool restart, Keys& keys, Stereo* selection) {
     if (pos + n <= c.start || pos > c.end())
         return;
     Frame first = std::max(pos, c.start);
     Frame end = std::min(pos + n, c.end());
     if (c.sample) {
         float g = amp(c.gain);
-        const Stereo* src = c.sample->audio.data() + c.offset + (first - c.start);
-        for (Frame k = first; k < end; ++k) {
-            float v = g;
-            if (k - c.start < c.fadeIn)
-                v *= float(k - c.start) / float(c.fadeIn);
-            if (c.end() - k <= c.fadeOut)
-                v *= float(c.end() - k - 1) / float(c.fadeOut);
-            l[k - pos] += v * src->l;
-            r[k - pos] += v * src->r;
-            ++src;
+        // Split at the tuned region's boundaries so extended trims still play dry audio.
+        const Frame wetStart = c.vocal ? c.start + c.vocal->edit.offset - c.offset : end;
+        const Frame wetEnd = c.vocal ? wetStart + c.vocal->edit.length : end;
+        for (Frame k = first; k < end;) {
+            bool wet = k >= wetStart && k < wetEnd;
+            Frame limit = std::min(end, k < wetStart ? wetStart : wet ? wetEnd : end);
+            const Stereo* src;
+            if (wet)
+                src = c.vocal->audio.data() + (k - wetStart);
+            else if (c.sample->takes) {
+                c.sample->takes->read(c.offset + k - c.start, {selection, size_t(limit - k)});
+                src = selection;
+            } else
+                src = c.sample->audio.data() + c.offset + (k - c.start);
+            for (; k < limit; ++k) {
+                float v = g;
+                if (k - c.start < c.fadeIn)
+                    v *= float(k - c.start) / float(c.fadeIn);
+                if (c.end() - k <= c.fadeOut)
+                    v *= float(c.end() - k - 1) / float(c.fadeOut);
+                l[k - pos] += v * src->l;
+                r[k - pos] += v * src->r;
+                ++src;
+            }
         }
         return;
     }
@@ -88,6 +104,21 @@ void mixClip(const Clip& c, Voice voice, Frame pos, int n, float* l, float* r, b
                       r + (begin - pos));
         }
     }
+}
+float mixAutomated(const Track& t, Frame pos, int n, const float* l, const float* r, Stereo* out) {
+    alignas(64) float volume[block], pan[block];
+    t.volume.fill(pos, {volume, size_t(n)}, t.db);
+    t.balance.fill(pos, {pan, size_t(n)}, t.pan);
+    float m = 0;
+    for (int i = 0; i < n; ++i) {
+        float g = amp(volume[i]);
+        float a = l[i] * (g * std::min(1.f, 1 - pan[i]));
+        float b = r[i] * (g * std::min(1.f, 1 + pan[i]));
+        out[i].l += a;
+        out[i].r += b;
+        m = std::max({m, std::abs(a), std::abs(b)});
+    }
+    return m;
 }
 } // namespace
 void Keys::push(Key e) {
@@ -149,11 +180,13 @@ void resetPlugins(const Project& p) {
                 s.unit->reset();
 }
 void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bool playing, bool click,
-            bool restart, Meters* meters) {
+            bool restart, Meters* meters, int recordingTrack) {
     std::fill_n(out, n, Stereo{});
     const bool solo =
         std::any_of(p.tracks.begin(), p.tracks.end(), [](const Track& t) { return t.solo; });
     alignas(64) float l[block], r[block];
+    // One scratch block for all take stacks, reused across clips and tracks.
+    alignas(64) Stereo selection[block];
     for (size_t index = 0; index < p.tracks.size(); ++index) {
         auto& t = p.tracks[index];
         // An armed player needs to see the dry level even with direct hardware monitoring.
@@ -174,9 +207,9 @@ void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bo
         bool external = std::any_of(t.rack.begin(), t.rack.end(), [](const Slot& s) {
             return s.unit && s.unit->instrument && !s.bypass;
         });
-        if (playing)
+        if (playing && int(index) != recordingTrack)
             for (auto& c : t.clips)
-                mixClip(c, t.voice, pos, n, l, r, external, restart, keys);
+                mixClip(c, t.voice, pos, n, l, r, external, restart, keys, selection);
         if (listen)
             for (int i = 0; i < n; ++i) {
                 auto s = t.source(in[i]);
@@ -186,17 +219,23 @@ void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bo
         Context ctx{pos, float(p.tempo), playing, keys};
         for (auto& s : t.rack)
             if (!s.bypass && s.unit)
-                s.unit->process(l, r, n, s.values, ctx);
+                s.process(l, r, n, ctx);
         if (t.mute || (solo && !t.solo))
             continue;
-        float lv = amp(t.db) * std::min(1.f, 1 - t.pan);
-        float rv = amp(t.db) * std::min(1.f, 1 + t.pan);
         float m = 0;
-        for (int i = 0; i < n; ++i) {
-            float a = l[i] * lv, b = r[i] * rv;
-            out[i].l += a;
-            out[i].r += b;
-            m = std::max({m, std::abs(a), std::abs(b)});
+        if (playing && (t.volume.active() || t.balance.active()))
+            m = mixAutomated(t, pos, n, l, r, out);
+        else {
+            float db = playing ? t.db : t.volume.at(pos, t.db),
+                  pan = playing ? t.pan : t.balance.at(pos, t.pan);
+            float lv = amp(db) * std::min(1.f, 1 - pan);
+            float rv = amp(db) * std::min(1.f, 1 + pan);
+            for (int i = 0; i < n; ++i) {
+                float a = l[i] * lv, b = r[i] * rv;
+                out[i].l += a;
+                out[i].r += b;
+                m = std::max({m, std::abs(a), std::abs(b)});
+            }
         }
         if (meters && !(in && t.armed))
             peak(meters->tracks[index], m);
@@ -295,14 +334,17 @@ void Engine::process(const Input* in, Stereo* out, int frames) {
     if (seek >= 0)
         cursor = seek;
     int done = 0;
+    const bool cycling = take && take->cycle;
+    const Frame left = cycling ? take->start : p.left, right = cycling ? left + take->cycle : p.right;
+    const bool repeat = cycling || (!take && p.loop && right > left);
     while (done < frames) {
         int n = std::min(block, frames - done);
-        if (play && p.loop && !take && p.right > p.left) {
-            if (cursor >= p.right) {
-                cursor = p.left;
+        if (play && repeat) {
+            if (cursor >= right) {
+                cursor = left;
                 restart = true;
             }
-            n = int(std::min<Frame>(n, p.right - cursor));
+            n = int(std::min<Frame>(n, right - cursor));
         }
         if (restart)
             resetPlugins(p);
@@ -311,10 +353,11 @@ void Engine::process(const Input* in, Stereo* out, int frames) {
             tuner.send(input, n);
         if (take && play && input)
             take->capture(p.tracks[take->track], input, n);
-        render(p, cursor, n, input, out + done, play, p.click, restart, &meters);
+        render(p, cursor, n, input, out + done, play, p.click, restart, &meters,
+               cycling ? take->track : -1);
         if (play)
             cursor += n;
-        if (cursor >= maxTime) {
+        if (cursor >= maxTime && !repeat) {
             cursor = maxTime;
             playing = play = false;
             if (take)
