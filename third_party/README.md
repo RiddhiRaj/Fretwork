@@ -9,3 +9,4 @@ These are unmodified interface files from the upstream releases below. Each dire
 | lv2 | https://github.com/lv2/lv2/tree/v1.18.10/include/lv2 | v1.18.10 |
 | lilv | https://github.com/lv2/lilv/tree/v0.24.24/include/lilv | v0.24.24 |
 | sndfile | https://github.com/libsndfile/libsndfile/tree/1.2.2/include | 1.2.2 (LGPL-2.1-or-later) |
+| jack | https://github.com/jackaudio/jack2/tree/v1.9.22/common/jack | v1.9.22 (client headers, LGPL-2.1-or-later) |
