@@ -1,0 +1,34 @@
+#pragma once
+#include "core.h"
+#include <dlfcn.h>
+#include <QFile>
+#include <cstring>
+namespace fw {
+struct Library {
+    void* handle;
+    explicit Library(const QString& path){
+        handle=dlopen(QFile::encodeName(path).constData(),RTLD_NOW|RTLD_LOCAL);
+        if(!handle)fail(QString::fromLocal8Bit(dlerror()));
+    }
+    Library(const Library&)=delete;
+    ~Library(){dlclose(handle);}
+    template<class T> T symbol(const char* name)const{return reinterpret_cast<T>(dlsym(handle,name));}
+};
+struct Ports {
+    int inputs=0,outputs=0;
+    alignas(64) float sources[2][block]{},dest[2][block]{};
+    float* in[2]{sources[0],sources[1]};
+    float* out[2]{dest[0],dest[1]};
+    void validate(){
+        if(inputs<0||inputs>2||outputs<1||outputs>2)fail("Only mono and stereo layouts are supported");
+    }
+    void prepare(const float* l,const float* r,int n){
+        if(inputs==1)for(int i=0;i<n;++i)in[0][i]=(l[i]+r[i])*.5f;
+        else if(inputs==2){std::copy_n(l,n,in[0]);std::copy_n(r,n,in[1]);}
+        std::fill_n(out[0],n,0);std::fill_n(out[1],n,0);
+    }
+    void finish(float* l,float* r,int n){
+        std::copy_n(out[0],n,l);std::copy_n(out[outputs-1],n,r);
+    }
+};
+}
