@@ -46,12 +46,24 @@ add_folder() {
         run_catalog add "$dir"
     fi
 }
+prefix_ready() {
+    [[ -s "$prefix/system.reg" && -d "$prefix/drive_c/windows" ]]
+}
 init_prefix() {
-    if [[ ! -f "$prefix/system.reg" ]]; then
-        echo "Preparing a separate Wine prefix at $prefix"
-        WINEPREFIX="$prefix" WINEDEBUG=-all "$loader" wineboot.exe -i
-        [[ -f "$prefix/system.reg" ]] || { echo "Wine did not initialize the prefix." >&2; exit 1; }
-    fi
+    if prefix_ready; then return 0; fi
+    echo "Preparing a separate Wine prefix at $prefix"
+    WINEPREFIX="$prefix" WINEDEBUG=-all "$loader" wineboot.exe -i
+    # wineboot can return before wineserver's first registry flush. Wait
+    # for this prefix only, even if unrelated Wine programs stay open.
+    if prefix_ready; then return 0; fi
+    echo "Waiting for Wine to finish writing the new prefix…"
+    local attempt
+    for ((attempt = 0; attempt < 160; ++attempt)); do
+        sleep 0.25
+        if prefix_ready; then return 0; fi
+    done
+    echo "Wine started, but system.reg or drive_c/windows is still missing in $prefix. Retry setup when Wine finishes." >&2
+    return 1
 }
 case ${1:---status} in
     --status)

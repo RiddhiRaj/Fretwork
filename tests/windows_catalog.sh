@@ -16,8 +16,10 @@ cat > "$WINELOADER" <<'WINE'
 set -eu
 if [[ "$1" == --version ]]; then echo test-wine; exit; fi
 [[ $WINEPREFIX == "$FRETWORK_PLUGIN_HOME/wine" && $1 == wineboot.exe ]]
-mkdir -p "$WINEPREFIX/drive_c/Program Files/Common Files/VST3"
-echo test-prefix > "$WINEPREFIX/system.reg"
+mkdir -p "$WINEPREFIX/drive_c/Program Files/Common Files/VST3" "$WINEPREFIX/drive_c/windows"
+echo boot >> "$WINEPREFIX/boots"
+# Simulate wineserver saving the registry after wineboot returns.
+(sleep 0.4; echo test-prefix > "$WINEPREFIX/system.reg") </dev/null >/dev/null 2>&1 &
 WINE
 cat > "$managed/yabridgectl" <<'CTL'
 #!/usr/bin/env bash
@@ -30,7 +32,9 @@ case $1 in
     add) echo "$2" >> "$HOME/folders" ;;
     list) if [[ -f "$HOME/folders" ]]; then cat "$HOME/folders"; fi ;;
     status) echo "Ready" ;;
-    sync) echo "sync" >> "$HOME/syncs" ;;
+    sync)
+        [[ -s "$WINEPREFIX/system.reg" && -d "$WINEPREFIX/drive_c/windows" ]]
+        echo "sync" >> "$HOME/syncs" ;;
     *) exit 1 ;;
 esac
 CTL
@@ -44,7 +48,8 @@ mkdir "$custom"
 "$tool" --sync
 test "$(wc -l < "$FRETWORK_PLUGIN_HOME/bridge/folders")" == 2
 test "$(wc -l < "$FRETWORK_PLUGIN_HOME/bridge/syncs")" == 4
+test "$(wc -l < "$FRETWORK_PLUGIN_HOME/wine/boots")" == 1
 grep -Fxq "$custom" "$FRETWORK_PLUGIN_HOME/bridge/folders"
 grep -Fxq original "$HOME/.wine/system.reg"
 test ! -e "$HOME/.vst3"
-echo "Separate Wine prefix, sync and custom folders passed."
+echo "Delayed registry save, prefix reuse, sync and custom folders passed."

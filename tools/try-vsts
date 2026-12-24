@@ -57,7 +57,8 @@ prepare_windows() (
         name=${entry##*/}
         case ${name,,} in
             dragonfly*.vst3) dest="$base/Common Files/VST3/Dragonfly" ;;
-            dragonfly*.dll) dest="$base/VstPlugins/Dragonfly" ;;
+            # The archive also contains LV2 helper DLLs.
+            dragonfly*-vst.dll) dest="$base/VstPlugins/Dragonfly" ;;
             *) continue ;;
         esac
         [[ "$name" != *\\* && "$name" != *".."* ]] || exit 1
@@ -76,6 +77,7 @@ report=$pack/last-check.log
 exec 3>&1 4>&2
 exec > >(tee "$report") 2>&1
 errors=0
+windows_ready=yes
 if [[ $setup == yes ]]; then
     # Run each installer independently, without suppressing errexit in a
     # function used as an if-condition. One format can work without the other.
@@ -86,7 +88,11 @@ if [[ $setup == yes ]]; then
     fi
     if [[ $windows == yes ]]; then
         prepare_windows
-        if [[ $? != 0 ]]; then echo "Windows setup failed. Check Wine and the download messages above."; ((++errors)); fi
+        if [[ $? != 0 ]]; then
+            echo "Windows setup failed. See the error above. Retry with tools/try-vsts --windows."
+            windows_ready=no
+            ((++errors))
+        fi
     fi
     set -e
 fi
@@ -118,12 +124,12 @@ check_modules() {
     done < <(find "$base" \( -type f -o -type l \) -iname '*.so' -print0 | sort -z)
 }
 if [[ $native == yes ]]; then check_modules "$pack/native/usr/lib"; fi
-if [[ $windows == yes ]]; then
+if [[ $windows == yes && $windows_ready == yes ]]; then
     before=$checked
     check_modules "$pack/bridge/.vst3/yabridge"
     check_modules "$pack/bridge/.vst/yabridge"
-    if [[ $checked == "$before" && $setup == yes ]]; then
-        echo "No Windows Dragonfly wrappers found. Run tools/fretwork-windows --status."
+    if [[ $checked == "$before" && ( $setup == yes || $native == no ) ]]; then
+        echo "No Windows Dragonfly wrappers found. Run tools/try-vsts --windows to set them up."
         ((++errors))
     fi
 fi
@@ -137,6 +143,12 @@ if [[ $launch == yes && ( -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ) ]]; then
     if [[ $native == yes && -f "$pack/Plugin Test.fret" ]]; then
         session="$pack/Plugin Test.fret"
     fi
-    ./build/fretwork "$session" >&3 2>&4
+    # Attribute Qt warnings to the desktop app or a worker without mixing
+    # startup messages into the results of the plug-in checks.
+    if [[ -z ${QT_MESSAGE_PATTERN:-} ]]; then
+        export QT_MESSAGE_PATTERN='%{message}%{if-warning} [%{appname} pid=%{pid} thread=%{threadid}] %{backtrace depth=12 separator=" <- "}%{endif}'
+    fi
+    echo "Launch diagnostics saved to $pack/last-launch.log"
+    ./build/fretwork "$session" >&3 2> >(tee "$pack/last-launch.log" >&4)
 fi
 ((errors == 0))

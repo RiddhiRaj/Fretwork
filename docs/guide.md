@@ -257,6 +257,8 @@ The pack includes Linux DISTRHO and Dragonfly plug-ins, [yabridge 5.1.1](https:/
 - Use `--check-only` to check existing examples without downloads or launching the DAW. Use `--no-launch` to include setup and skip the DAW.
 - Use `--dsp-only` to skip opening windows. This is automatic when `DISPLAY` is unset.
 
+Wine may finish writing the registry a few seconds after its first startup. Setup waits up to 40 seconds for the files. If setup stops there, leave the prefix in place and retry with `./tools/try-vsts --windows --no-launch`. Once the Windows pack is installed, `./tools/try-vsts --windows --check-only` checks just those wrappers. When the tool launches the DAW, startup diagnostics go to `last-launch.log` beside `last-check.log`. Check for personal paths before sharing either log.
+
 **Use your own Windows plug-ins.** If you already use yabridge, press **Ctrl+P → Windows plug-ins… → Scan wrappers**. Fretwork checks the usual `~/.vst3/yabridge` and `~/.vst/yabridge` folders as well as its own catalog. Select a **Windows** entry, click **Test editor** and then **Insert**. Use **Effects → Editor** to reopen the interface.
 
 1. To register a folder in an existing Wine installation, choose **Add folder and sync…** and select just the vendor's VST folder inside its prefix. Include only trusted plug-ins.
