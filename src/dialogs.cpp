@@ -193,7 +193,8 @@ void Window::insert() {
     auto scan = new QPushButton("Scan plug-ins"), choose = new QPushButton("Choose file…");
     row->addWidget(scan);
     row->addWidget(choose);
-    auto note = new QLabel("Only scan and load plug-ins you trust. Loaded code runs inside Fretwork.");
+    auto note = new QLabel(
+        "Only scan and load plug-ins you trust. Each external insert runs in a separate process.");
     note->setWordWrap(true);
     box->addWidget(note);
     std::vector<Descriptor> units = builtins();
@@ -306,7 +307,7 @@ void Window::tune() {
     if (!device.captureActive())
         return;
     int channel = track().input;
-    if ((channel == -1 ? 2 : channel + 1) > config.channels) {
+    if (track().inputsNeeded() > config.channels) {
         error("Choose an enabled input channel first.");
         return;
     }
@@ -317,7 +318,8 @@ void Window::tune() {
     box->setContentsMargins(28, 22, 28, 22);
     box->setSpacing(15);
     auto title =
-        new QLabel((channel < 0 ? QString("Inputs 1 + 2") : QString("Input %1").arg(channel + 1)) +
+        new QLabel((channel < 0 ? QString("Inputs %1 + %2").arg(-channel * 2 - 1).arg(-channel * 2)
+                                : QString("Input %1").arg(channel + 1)) +
                    "    /    A4 = 440 Hz");
     auto note = new QLabel("—");
     auto status = new QLabel("Play a single string");

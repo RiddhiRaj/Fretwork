@@ -1,4 +1,5 @@
 #include "plugins.h"
+#include "vst_frame.h"
 #include <map>
 #include <pluginterfaces/base/ibstream.h>
 #include <pluginterfaces/vst/ivstaudioprocessor.h>
@@ -89,7 +90,12 @@ struct Host : Borrowed<IHostApplication, IHostApplication_iid> {
 struct Handler : Borrowed<IComponentHandler, IComponentHandler_iid> {
     std::atomic<bool>* restart = nullptr;
     tresult beginEdit(ParamID) override { return kResultOk; }
-    tresult performEdit(ParamID, ParamValue) override { return kResultOk; }
+    std::function<void(ParamID, float)> change;
+    tresult performEdit(ParamID id, ParamValue v) override {
+        if (change)
+            change(id, v);
+        return kResultOk;
+    }
     tresult endEdit(ParamID) override { return kResultOk; }
     tresult restartComponent(int32 flags) override {
         if (!(flags & kLatencyChanged) || !restart)
@@ -180,6 +186,16 @@ std::shared_ptr<Module> acquire(const QString& file) {
 struct Vst final : Plugin {
     std::shared_ptr<Module> module;
     Handler handler;
+    EditorFrame frame{*this};
+    void editorValues(std::span<const float> values) override {
+        if (controller)
+            for (size_t i = 0; i < ids.size(); ++i)
+                controller->setParamNormalized(ids[i], values[i]);
+    }
+    bool attachEditor(uintptr_t parent) override {
+        return controller && frame.attach(controller->createView("editor"), parent);
+    }
+    void detachEditor() override { frame.detach(); }
     IComponent* component = nullptr;
     IAudioProcessor* processor = nullptr;
     IEditController* controller = nullptr;
@@ -199,6 +215,11 @@ struct Vst final : Plugin {
     }
     void init(const Descriptor& d, const QByteArray& state) {
         handler.restart = &restartRequested;
+        handler.change = [this](ParamID id, float val) {
+            auto it = std::find(ids.begin(), ids.end(), id);
+            if (edited && it != ids.end())
+                edited(int(it - ids.begin()), val);
+        };
         name = d.name;
         module = acquire(d.path);
         auto* factory = module->factory;
@@ -302,6 +323,7 @@ struct Vst final : Plugin {
             fail(name + " could not restart after a latency change");
     }
     ~Vst() override {
+        frame.detach();
         if (started)
             processor->setProcessing(false);
         if (active)

@@ -2,6 +2,7 @@
 #include "core.h"
 #include "routing.h"
 #include "vocal.h"
+#include "warp.h"
 #include <QDir>
 #include <QFile>
 #include <QHash>
@@ -199,7 +200,7 @@ std::shared_ptr<Sample> readAudio(const QString& path) {
 }
 void writeProject(const Project& p, const QString& path) {
     p.routingOrder();
-    bool routed = p.lowLatency;
+    bool routed = p.lowLatency, production = false;
     QDir dir(QFileInfo(path).absolutePath());
     QString media = QFileInfo(path).fileName() + ".media";
     if (!dir.mkpath(media))
@@ -253,6 +254,14 @@ void writeProject(const Project& p, const QString& path) {
                     clip["comp"] = compIds.value(c.sample.get());
                 } else
                     clip["file"] = saveSource(c.sample);
+                if (c.warp) {
+                    validateWarp(*c.warp, c.sample->frames());
+                    production = true;
+                    Array markers;
+                    for (auto [a, b] : c.warp->markers)
+                        markers.append(Array{double(a), double(b)});
+                    clip["warp"] = Obj{{"source", saveSource(c.warp->source)}, {"markers", markers}};
+                }
                 if (c.vocal) {
                     auto key = qMakePair(c.vocal.get(), c.sample.get());
                     if (!vocalIds.contains(key)) {
@@ -299,6 +308,28 @@ void writeProject(const Project& p, const QString& path) {
         Obj track{{"name", t.name}, {"voice", int(t.voice)}, {"color", t.color}, {"input", t.input},
                   {"mute", t.mute}, {"solo", t.solo},        {"db", t.db},       {"pan", t.pan},
                   {"rack", rack},   {"clips", clips}};
+        if (t.input < -1)
+            production = true;
+        if (t.pads || t.sampled()) {
+            production = true;
+            Array pads;
+            if (t.pads)
+                for (int i = 0; i < 16; ++i) {
+                    auto& pad = (*t.pads)[i];
+                    if (!pad.sample)
+                        continue;
+                    pads.append(Obj{{"pad", i},
+                                    {"file", saveSource(pad.sample)},
+                                    {"name", pad.name},
+                                    {"first", double(pad.first)},
+                                    {"end", double(pad.end)},
+                                    {"root", pad.root},
+                                    {"tune", pad.tune},
+                                    {"db", pad.db},
+                                    {"reverse", pad.reverse}});
+                }
+            track["pads"] = pads;
+        }
         if (t.mixChannel() || t.output >= 0 || !t.sends.empty()) {
             routed = true;
             track["output"] = t.output;
@@ -331,6 +362,8 @@ void writeProject(const Project& p, const QString& path) {
         doc["fretwork"] = 5;
         doc["lowLatency"] = p.lowLatency;
     }
+    if (production)
+        doc["fretwork"] = 6;
     QByteArray bytes = QJsonDocument(doc).toJson(QJsonDocument::Compact);
     if (bytes.size() > 32 * 1024 * 1024)
         fail("Session manifest exceeds 32 MiB");
@@ -349,7 +382,7 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
         fail("Session manifest is too large");
     Obj root = QJsonDocument::fromJson(f.readAll()).object();
     const int version = root["fretwork"].toInt();
-    if ((version < 1 || version > 5) || root["rate"].toInt() != rate)
+    if ((version < 1 || version > 6) || root["rate"].toInt() != rate)
         fail("Unrecognized project or version");
     const auto vocals = root["vocals"].toArray();
     QHash<int, std::pair<const Sample*, std::shared_ptr<const VocalLayer>>> layers;
@@ -397,9 +430,35 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
         Track t;
         t.name = obj["name"].toString("Track");
         int voice = obj["voice"].toInt(-1);
-        if (voice < 0 || voice > (version >= 5 ? int(Voice::Return) : int(Voice::Kit)))
+        if (voice < 0 || voice > (version >= 6   ? int(Voice::Sampler)
+                                  : version >= 5 ? int(Voice::Return)
+                                                 : int(Voice::Kit)))
             fail("Invalid track type");
         t.voice = Voice(voice);
+        if (obj.contains("pads")) {
+            if (version < 6 || !obj["pads"].isArray() || obj["pads"].toArray().size() > 16)
+                fail("Invalid sample bank");
+            auto pads = std::make_shared<PadBank>();
+            for (auto entry : obj["pads"].toArray()) {
+                auto v = entry.toObject();
+                int idx = v["pad"].toInt(-1);
+                if (idx < 0 || idx >= 16 || (*pads)[idx].sample)
+                    fail("Invalid sample pad");
+                auto& pad = (*pads)[idx];
+                pad.sample = readSource(v["file"].toString());
+                pad.name = v["name"].toString();
+                pad.first = frame(v["first"]);
+                pad.end = frame(v["end"]);
+                pad.root = v["root"].toInt(-1);
+                if (pad.root < 0 || pad.root > 127 || pad.first >= pad.sample->frames() ||
+                    (pad.end && (pad.end <= pad.first || pad.end > pad.sample->frames())))
+                    fail("Invalid sample range");
+                pad.db = number(v["db"], -60, 12);
+                pad.tune = number(v["tune"], -36, 36);
+                pad.reverse = v["reverse"].toBool();
+            }
+            t.pads = std::move(pads);
+        }
         if (obj.contains("output") || obj.contains("sends")) {
             t.output = obj["output"].toInt(-2);
             if (version < 5 || t.output < -1 || !obj["sends"].isArray() ||
@@ -414,7 +473,7 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
             }
         }
         t.color = std::clamp(obj["color"].toInt(), 0, 7);
-        t.input = std::clamp(obj["input"].toInt(), -1, maxInputs - 1);
+        t.input = std::clamp(obj["input"].toInt(), version >= 6 ? -maxInputs / 2 : -1, maxInputs - 1);
         t.solo = obj["solo"].toBool();
         t.mute = obj["mute"].toBool();
         t.db = number(obj["db"], -60, 12);
@@ -464,6 +523,21 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
                     c.sample = readSource(co["file"].toString());
                 if (c.offset + c.length > c.sample->frames())
                     fail("Clip extends past its media");
+                if (co.contains("warp")) {
+                    if (version < 6 || c.sample->takes)
+                        fail("Invalid warp layer");
+                    auto v = co["warp"].toObject();
+                    auto warp = std::make_shared<Warp>();
+                    warp->source = readSource(v["source"].toString());
+                    for (auto marker : v["markers"].toArray()) {
+                        auto pair = marker.toArray();
+                        if (pair.size() != 2)
+                            fail("Invalid warp marker");
+                        warp->markers.emplace_back(frame(pair[0]), frame(pair[1]));
+                    }
+                    validateWarp(*warp, c.sample->frames());
+                    c.warp = std::move(warp);
+                }
                 if (co.contains("vocal")) {
                     const int id = co["vocal"].toInt(-1);
                     if (version < 2 || id < 0 || id >= vocals.size())
@@ -566,7 +640,8 @@ void bounce(const Project& p, const QString& path, Frame first, Frame end,
             graph.process(p, {pos}, count, nullptr, data, true, false, pos == first, nullptr, -1, false,
                           pos >= end);
             if (graph.latencyChanged())
-                fail("Plug-in latency changed during export. Let the mix settle and export again.");
+                fail("A plug-in stopped or changed latency during export. Check the inserts and try "
+                     "again.");
             int skip = int(std::clamp<Frame>(firstOutput - pos, 0, count));
             if (count > skip)
                 writeFrames(f, data + skip, count - skip);
@@ -633,6 +708,16 @@ Recorder::Recorder(QString file, int track, Frame start, Frame cycle)
         }
     });
 }
+void Recorder::captureGroup(const Project& p, const Input* input, int n) {
+    if (failed.load())
+        return;
+    capture(p.tracks[track], input, n);
+    for (auto& next : linked) {
+        next->capture(p.tracks[next->track], input, n);
+        if (next->failed)
+            failed = true;
+    }
+}
 void Recorder::capture(const Track& t, const Input* in, int n) {
     if (failed.load())
         return;
@@ -648,6 +733,11 @@ void Recorder::capture(const Track& t, const Input* in, int n) {
     frames.fetch_add(n);
 }
 void Recorder::finish() {
+    for (auto& next : linked) {
+        next->finish();
+        if (next->failed || next->frames != frames.load())
+            failed = true;
+    }
     if (worker->thread.joinable()) {
         worker->done.store(true);
         worker->thread.join();

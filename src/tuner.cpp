@@ -5,14 +5,14 @@ void Tuner::listen(int input) {
     float v;
     while (samples.pop(v)) {
     }
-    channel = std::clamp(input, -1, maxInputs - 1);
+    channel = std::clamp(input, -maxInputs / 2, maxInputs - 1);
 }
 void Tuner::send(const Input* in, int n) {
     int ch = channel.load(std::memory_order_relaxed);
-    if (ch == -2)
+    if (ch == maxInputs)
         return;
     for (int i = 0; i < n; ++i) {
-        sum += ch < 0 ? (in[i][0] + in[i][1]) * .5f : in[i][ch];
+        sum += ch < 0 ? (in[i][-2 * ch - 2] + in[i][-2 * ch - 1]) * .5f : in[i][ch];
         if (++count == 4) {
             samples.push(sum * .25f);
             count = 0;

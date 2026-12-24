@@ -376,6 +376,23 @@ Window::Window(bool demo, QString file) {
     }
     if (!file.isEmpty())
         QTimer::singleShot(0, this, [this, file] { open(file); });
+    else if (demo) {
+        auto autosaved = recovery.latest();
+        if (!autosaved.isEmpty())
+            recover(autosaved);
+    }
+    connect(&autosave, &QTimer::timeout, this, [this] {
+        if (!dirty || take || QApplication::activeModalWidget())
+            return;
+        try {
+            auto error = recovery.checkpoint(p);
+            if (!error.isEmpty())
+                message("Autosave failed    ·    " + error);
+        } catch (const std::exception& e) {
+            message("Autosave failed    ·    " + QString::fromUtf8(e.what()));
+        }
+    });
+    autosave.start(5000);
     connect(&timer, &QTimer::timeout, this, [this] { pulse(); });
     timer.start(16);
 }
@@ -597,6 +614,12 @@ void Window::menus() {
         },
         QKeySequence::New);
     file->addAction("Open…", this, [this] { open(); }, QKeySequence::Open);
+    file->addAction("Recover autosave…", this, [this] {
+        auto restore = QFileDialog::getOpenFileName(this, "Recover autosave", Recovery::root(),
+                                                    "Fretwork (*.fret)");
+        if (!restore.isEmpty() && discard())
+            recover(restore);
+    });
     file->addAction("Open demo", this, [this] {
         if (discard())
             replace(demo(), {}, true);
@@ -660,6 +683,15 @@ void Window::menus() {
     track->addAction("New pattern", this, &Window::newPattern, QKeySequence("P"));
     track->addAction("Add plug-in…", this, &Window::insert, QKeySequence("Ctrl+P"));
     track->addAction("Track settings…", this, [this] { trackMenu(sel.track, QCursor::pos()); });
+    auto studio = menuBar()->addMenu("&Studio");
+    studio->addAction("Live MIDI and keyboard…", this, &Window::liveMidi, QKeySequence("M"));
+    studio->addSeparator();
+    studio->addAction(
+        "New drum rack…", this, [this] { addSampler(true); }, QKeySequence("Ctrl+Shift+D"));
+    studio->addAction("New sampler…", this, [this] { addSampler(false); });
+    studio->addAction("Samples and step sequencer…", this, &Window::sampleEditor, QKeySequence("B"));
+    studio->addSeparator();
+    studio->addAction("Stretch and warp audio…", this, &Window::warpClip, QKeySequence("W"));
     auto tr = menuBar()->addMenu("T&ransport");
     tr->addAction("Play / pause", this, &Window::togglePlay, Qt::Key_Space);
     tr->addAction("Stop", this, [this] { stop(); }, Qt::Key_Escape);
@@ -675,13 +707,15 @@ void Window::menus() {
             this, "Fretwork  0.1",
             "Space   Play / pause      Esc   Stop      Home   Rewind\nR   Record      K   Metronome    "
             "  L   Loop\n\nChoose Audio to enable an input. Use headphones for software monitoring. "
-            "Arm one track with R, then press the record button. Dry takes are stored in\n" +
+            "Arm tracks with R, then press the record button. Dry takes are stored in\n" +
                 sessionsDir() +
                 "\n\nDrag files in, drag clips to move, or drag an edge to trim. Right-click clips and "
                 "tracks for more. Shift-drag the ruler for a loop. Ctrl-scroll to "
                 "zoom.\n\nShift+R records a new take on each pass through a loop. Press C to "
                 "choose phrases. Try File → Take lanes demo.\n\n"
                 "Press A to draw volume, pan or effect curves. Try File → Automation demo.\n\n"
+                "Studio    M for live MIDI, B for samples and steps, W for stretch and warp.\n"
+                "File → Recover autosave opens a previous checkpoint.\n\n"
                 "Select a recorded solo vocal and press V. Drag notes to retune them. "
                 "Try File → Vocal pitch demo to practice.\n\n"
                 "Double-click an instrument lane to create a note pattern. Click notes to "
@@ -702,11 +736,14 @@ QWidget* Window::inspector() {
     if (t.voice == Voice::Audio) {
         for (int j = 0; j < maxInputs; ++j)
             route->addItem("Mono   ·   Input " + QString::number(j + 1), j);
-        route->addItem("Stereo   ·   Inputs 1 + 2", -1);
-        route->setCurrentIndex(t.input < 0 ? maxInputs : t.input);
+        for (int i = 1; i <= maxInputs / 2; ++i)
+            route->addItem(QString("Stereo   ·   Inputs %1 + %2").arg(i * 2 - 1).arg(i * 2), -i);
+        route->setCurrentIndex(route->findData(t.input));
     } else if (t.instrument()) {
-        route->addItems({"Electric keys", "Bass synth", "Drum kit"});
-        route->setCurrentIndex(int(t.voice) - 1);
+        route->addItems({"Electric keys", "Bass synth", "Drum kit", "Drum rack", "Sampler"});
+        route->setItemData(3, int(Voice::Drums));
+        route->setItemData(4, int(Voice::Sampler));
+        route->setCurrentIndex(t.sampled() ? int(t.voice) - 3 : int(t.voice) - 1);
     } else {
         route->addItem(t.voice == Voice::Bus ? "Bus   ·   Group inputs" : "Return   ·   Sends");
     }
@@ -716,7 +753,7 @@ QWidget* Window::inspector() {
         if (track().voice == Voice::Audio)
             track().input = route->itemData(i).toInt();
         else
-            track().voice = Voice(i + 1);
+            track().voice = i < 3 ? Voice(i + 1) : Voice(route->itemData(i).toInt());
         modified();
     });
     auto slider = [&](QString title, float Track::*field, float scale, int lo, int hi) {
@@ -765,7 +802,8 @@ QWidget* Window::inspector() {
                       : t.voice == Voice::Audio
                           ? (device.captureActive() ? "Input enabled   /   Dry capture"
                                                     : "Input off   /   Choose Audio to enable")
-                          : "Double-click lane to draw notes",
+                      : t.sampled() ? "B   Samples    /    M   Play MIDI"
+                                    : "M   Play MIDI    /    Double-click for notes",
                       "dim");
     box->addWidget(hint);
     return f;
@@ -794,11 +832,23 @@ QWidget* Window::effects() {
         toggle->setFixedSize(25, 26);
         toggle->setEnabled(!take);
         head->addWidget(toggle);
-        auto title = label(slot.desc.name, "heading");
+        bool failed = slot.unit && slot.unit->failed;
+        auto title = label((failed ? "Offline   " : "") + slot.desc.name, "heading");
         if (slot.unit && slot.unit->latency.load())
             title->setToolTip(QString("%1 samples of latency").arg(slot.unit->latency.load()));
         title->setMaximumWidth(200);
         head->addWidget(title);
+        if (failed) {
+            auto retry = button("Restart", [this, i] { restartPlugin(i); });
+            retry->setEnabled(!take);
+            head->addWidget(retry);
+        } else if (slot.unit && (slot.desc.format == "VST3" || slot.desc.format == "VST2")) {
+            auto native = button("Editor", [this, i] { pluginEditor(i); });
+            native->setToolTip("Open the plug-in’s native X11 window");
+            native->setEnabled(!take);
+            native->setObjectName("nativeEditor");
+            head->addWidget(native);
+        }
         head->addStretch();
         auto del = tool("close", "Remove insert", [this, i] {
             remember();
@@ -1045,6 +1095,7 @@ void Window::pulse() {
         for (auto& s : t.rack)
             if (s.unit)
                 s.unit->idle();
+    syncPlugins();
     if (!take && !QApplication::activeModalWidget())
         protect([this] {
             if (engine.refreshLatency(p))
@@ -1103,5 +1154,70 @@ void Window::pulse() {
                                               .arg(device.dropouts())
                                   : "AUDIO OFFLINE    ·    48 kHz");
     }
+}
+} // namespace fw
+
+namespace fw {
+void Window::pluginEditor(int i) {
+    if (take || i >= int(track().rack.size()))
+        return;
+    auto& s = track().rack[i];
+    if (!s.unit)
+        return;
+    engine.park();
+    bool opened = s.unit->showEditor(s.values);
+    engine.resume();
+    if (!opened) {
+        message(
+            "Native editor unavailable. Check X11 or XWayland support, or use the generic controls.");
+        return;
+    }
+    if (std::none_of(editors.begin(), editors.end(), [&](auto& e) { return e.lock() == s.unit; }))
+        editors.push_back(s.unit);
+    message("Native editor open    ·    " + s.desc.name);
+}
+void Window::restartPlugin(int i) {
+    if (take || i >= int(track().rack.size()))
+        return;
+    protect([&] {
+        auto& s = track().rack[i];
+        auto restored = load(s.desc, s.state);
+        if (restored.values.size() != s.values.size() ||
+            (s.sidechain >= 0 && !restored.unit->acceptsSidechain))
+            fail("Plug-in layout changed. Check this insert before reloading.");
+        s.unit = std::move(restored.unit);
+        modified(true);
+        message("Restarted    ·    " + s.desc.name);
+    });
+}
+void Window::syncPlugins() {
+    if (take || QApplication::activeModalWidget())
+        return;
+    bool changed = false, failed = false;
+    for (auto& t : p.tracks)
+        for (auto& s : t.rack)
+            if (s.unit && !s.desc.native()) {
+                if (s.unit->failed && !s.unit->failureReported) {
+                    s.unit->failureReported = true;
+                    failed = true;
+                    message(s.desc.name + " stopped. Open Effects to restart or bypass it.");
+                }
+                changed |= s.unit->collectEdits(s.values);
+            }
+    if (changed)
+        modified(false);
+    if (failed)
+        refresh(true);
+    std::erase_if(editors, [&](auto& ref) {
+        auto unit = ref.lock();
+        if (!unit)
+            return true;
+        for (auto& t : p.tracks)
+            for (auto& s : t.rack)
+                if (s.unit == unit)
+                    return false;
+        unit->closeEditor();
+        return true;
+    });
 }
 } // namespace fw

@@ -26,6 +26,14 @@ If an interface is missing, check the desktop sound profile and the active audio
 6. For repeatable overdub timing, use the interface's own loopback facility if available. Compare the recorded transient with the source. A steady delay of 240 samples corresponds to 5 ms at 48 kHz. Enter 240 in **Shift takes earlier** to advance subsequent takes by that amount. Keep monitoring disabled during the loopback check. This offset changes clip placement and preserves the untrimmed WAV.
 7. Save, close, reopen, and export a short loop. Verify the file with a separate player. Keep the manifest, media folder and original takes until you have a verified backup.
 
+## Check several inputs together
+
+Enable the required number of capture channels in **Audio**. Make a separate audio track for each source. Assign the intended mono sockets or stereo pairs and arm each track with its **R** button. Check each source individually with the others quiet. Press **R** to record, stop with **Esc**, then solo each clip to verify its source and channel order. Check that all takes have the same start and length. Use a short loop with **Shift+R** to check repeated takes. Watch the drop counter and leave headroom for extra disk traffic.
+
+## Check a MIDI controller
+
+Run `aconnect -i` from alsa-utils. Open **M** in Fretwork, choose the controller in **Input** and start with **All channels**. Check note-on, release, sustain and the velocity readout. Assign a physical knob with **Learn CC** and check the target value. If the device appears after opening the list, close and reopen Live MIDI. If the list shows only Computer keyboard, check the device connection and availability of `/dev/snd/seq` in your desktop session.
+
 ## Errors
 
 - **Drops increase**. Increase the buffer and use a single device for both directions. The counter includes input queue discontinuities on SDL or server-reported xruns on JACK. It cannot detect every hardware failure.

@@ -36,6 +36,42 @@ The command-line renderer refuses to replace existing output files or load exter
 
 Fretwork uses the audio devices that Linux exposes. USB compatibility depends on the interface, its Linux support and its routing. The audio panel supports system defaults, SDL's available PipeWire, PulseAudio and ALSA backends, and a separate JACK client. The JACK client registers ports and attempts to connect to physical ports. Check the graph connections if a signal is missing. See the [interface check](hardware.md) before relying on it for a session.
 
+### Record multiple tracks
+
+Open **Audio** and enable enough input channels for all your sources. Add a track for each part with **Ctrl+T**. Choose a mono input from 1 to 8 or a stereo pair from 1+2, 3+4, 5+6 and 7+8. Click **R** on each track you want to record. Check their meters individually. You can use the same physical input on more than one track.
+
+Press **R** on the keyboard to start all armed tracks together. **Shift+R** records repeated passes across the same loop for each track. Stop once with **Esc**. Each track gets its own dry WAV and the same recording offset. **Ctrl+Z** removes the whole take from the arrangement in one step. Raw files remain in the Takes folder. If no track is armed, recording uses the selected audio track.
+
+## Studio tools
+
+### Live MIDI and keyboard
+
+1. Select an instrument and press **M**. On an audio track this adds a keys instrument. Leave the Live MIDI window open while playing. Use the mouse or the keys **A W S E D F T G Y H U J K O L P**. Adjust **Octave** and **Velocity** for computer input.
+2. For a controller, connect it before opening the window. Choose its ALSA sequencer port and a MIDI channel, or use **External routing** to patch the Fretwork port yourself. To refresh the list, reopen the window. **All notes off** clears held notes.
+3. CC 64 controls sustain. CC 7 and CC 10 default to volume and pan. Choose a target next to **Learn CC**, press the button, then move a knob or fader. Mappings are local preferences. Controller changes adjust track or insert values directly. They do not write automation.
+4. Use **Play backing** to rehearse. Choose **Record MIDI** and **Stop and keep** to capture notes at the playhead. Recording suspends looping. Double-click the instrument lane to edit the new clip in the piano roll. A MIDI take records note positions, velocities and durations, including sustain. Timing follows the audio transport and input polling.
+
+[![Live MIDI controls](live-midi.png)](live-midi.png)
+
+### Drum rack and sampler
+
+Choose **Studio → New drum rack** (**Ctrl+Shift+D**) or **Studio → New sampler**. Reopen a selected pattern with **B**. Bring your own audio files.
+
+- A rack has 16 pads on MIDI notes 36–51. Select a row name and choose **Load samples**. Selecting several files fills consecutive pads. Preview a sound with **Audition**. Each hit plays once, up to the clip boundary.
+- A sampler plays one sample across pitches. Choose the root note, then play it from **M** or enter notes in the piano roll. The sample follows note length. The step grid triggers middle C.
+- For either instrument, adjust the start and end, gain and tuning, or reverse playback. Click or drag across the grid to paint sixteenths. Right-drag to erase. Set velocity before drawing. **Bar** pages through the pattern.
+- Use **Play pattern** to check timing. **Apply pattern** saves the edits as one undo step. **Cancel** discards the editor changes.
+
+[![Editing pad gain and sixteenth notes](steps.png)](steps.png)
+
+### Stretch and warp
+
+Select an audio clip and press **W**. Set a duration in seconds or beats. The top waveform shows the source and the lower waveform shows the timing map. Click a transient to anchor it, drag its destination to retime it and right-click to remove an anchor. Place anchors on either side to keep a neighbouring phrase in place. **Clear anchors** keeps the requested duration. **Original timing** resets the duration too.
+
+**Apply warp** renders stereo audio offline with [Rubber Band R3](https://breakfastquay.com/rubberband/code-doc/classRubberBand_1_1RubberBandStretcher.html) while preserving pitch. Each section must remain between one eighth and eight times its original duration. Smaller changes usually sound more natural. The project stores both the source and processed audio, so you can revisit the timing in **W**. Warping a comp or pitch edit bakes the audible result into the warp source. Use undo to return to the earlier editable layer.
+
+[![Warp anchor connecting a source transient to its new position](warp.png)](warp.png)
+
 ## Route a mix
 
 Start with **File → Mixer routing demo** in alpha.2. Press **Space**, then open **Routing** on **Music bus**. The drums drive a compressor on the other instruments. Switch the compressor's sidechain to **Off** to compare it with compression driven by the group itself. Adjust the **Shared room** send and listen to the change in ambience.
@@ -151,6 +187,9 @@ Volume spans silence at −60 dB through +12 dB. Pan runs from −100 (left) to 
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | Ctrl+T, Ctrl+Shift+T | Add audio or instrument track |
 | P | Create a two-bar note pattern |
+| M | Open live MIDI and keyboard input |
+| Ctrl+Shift+D, B | Create a drum rack, edit samples and steps |
+| W | Stretch or warp an audio clip |
 | Ctrl+P | Insert a processor on the selected track |
 | Ctrl+Shift+M | Edit outputs, sends and sidechains for the selected track |
 
@@ -160,13 +199,19 @@ On instrument tracks, double-click the lane to access the piano roll. Click to a
 
 A session has a JSON manifest such as `song.fret` and a sibling folder `song.fret.media/` with project copies of its audio. Keep these together when copying a song. Edits reference source regions. Save writes new media before replacing the manifest. Removed media and raw takes are retained. Save often and maintain backups.
 
-This build reads formats 1 through 5. Buses, returns, sends, sidechains or Low latency MON require format 5. Otherwise automation uses format 4, take lanes use format 3, vocal tuning alone uses format 2 and basic projects use format 1. Keep a copy before editing a session you need to open with an older build.
+This build reads formats 1 through 6. Sample instruments, warp edits and stereo capture pairs beyond 1+2 use format 6. Buses, returns, sends, sidechains or Low latency MON require format 5. Otherwise automation uses format 4, take lanes use format 3, vocal tuning alone uses format 2 and basic projects use format 1. Keep a copy before editing a session you need to open with an older build.
 
 The default session directory is `/mnt/linuxdata/Fretwork Sessions` when the drive is writable. Otherwise the application uses `Fretwork Sessions` inside the user's Documents directory. Original recordings live in `Takes/` inside the session directory. Set `FRETWORK_SESSIONS` to change this location.
 
+### Recover a session
+
+Fretwork checks for unsaved changes every five seconds and writes a background snapshot to a per-session folder under `Recovery/`. Recording and modal dialogs defer this check. A crash can lose changes since the last completed snapshot, including an unfinished take. Check `Takes/` for raw recordings. Normal saving or intentionally discarding the session clears its pending recovery.
+
+On the next normal launch, Fretwork opens the newest unfinished autosave that another instance is not using. External plug-ins stay offline. Press **Ctrl+S** to save a separate project, then reopen that copy and enable trusted plug-ins. Snapshots preserve exposed parameter values and the last explicitly saved plug-in state. Opening a specific file or using `--blank` skips automatic recovery. **File → Recover autosave** lets you select an `Autosave.fret` manually.
+
 ## Plug-ins
 
-Choose **Add effect → Scan plug-ins** or **Choose file**. Each scan runs in a separate process with a timeout. Scanning still executes native code. Only scan trusted binaries. Loaded plug-ins share the application process and can crash it. When opening someone else's project, choose **No** at the external code prompt to retain those inserts as inactive placeholders.
+Choose **Add effect → Scan plug-ins** or **Choose file**. Each scan runs in a separate process with a timeout. Scanning still executes native code. Only scan trusted binaries. Each loaded external insert runs in its own worker. Isolation protects against many crashes but gives the plug-in normal access to your files and system. When opening someone else's project, choose **No** at the external code prompt to retain those inserts as inactive placeholders.
 
 | Format | Alpha support |
 | --- | --- |
@@ -178,11 +223,15 @@ Choose **Add effect → Scan plug-ins** or **Choose file**. Each scan runs in a 
 
 Sidechain inputs can be mono or stereo. With the flat port layouts of VST2, LV2 and LADSPA, Fretwork treats the first two audio inputs as stereo main and inputs 3 and 4, when present, as the key. Other multichannel layouts can be incompatible. Some processors also require switching their own detector to external input.
 
-The scanner checks user and system plug-in folders and the `VST3_PATH`, `VST_PATH`, `CLAP_PATH` and `LADSPA_PATH` variables. Lilv handles LV2 search paths. For a VST3 bundle the binary is typically under `Contents/x86_64-linux/`. The host uses generic controls. It saves exposed values in parameter order, so keep plug-in versions stable. State support is bounded to 8 MiB per insert. The project manifest is limited to 32 MiB.
+The scanner checks user and system plug-in folders and the `VST3_PATH`, `VST_PATH`, `CLAP_PATH` and `LADSPA_PATH` variables. Lilv handles LV2 search paths. For a VST3 bundle the binary is typically under `Contents/x86_64-linux/`. Every supported format has generic controls. It saves exposed values in parameter order, so keep plug-in versions stable. State support is bounded to 8 MiB per insert. The project manifest is limited to 32 MiB.
+
+On **Effects**, click **Editor** on a compatible Linux VST3 or VST2 insert to open its vendor interface. This requires an X11 display or XWayland. Use generic controls when the plug-in lacks a compatible view. Keep `fretwork-plugin-host` beside `fretwork` when moving a binary installation.
+
+If a worker crashes or stops responding, the insert drops out of the playback path. A timeout can cause an audible glitch. Click **Restart** on that insert to retry with the saved state and current exposed values. If the problem persists, bypass or remove it before export. A failure during export aborts the temporary mix.
 
 ## Limits in 0.1
 
-- A fixed 48 kHz stereo engine, 4/4, one tempo, up to 96 tracks, eight input channels and one armed audio track per take. Stereo capture currently selects inputs 1 and 2.
+- A fixed 48 kHz stereo engine, 4/4, one tempo, up to 96 tracks, and up to eight input channels from the selected device or JACK graph.
 - The session timeline spans up to 12 hours. Edited media is memory resident. Each source is limited to 115.2 million frames before and after resampling, about 40 minutes at 48 kHz. An hour of stereo float audio across clips uses about 1.38 GB of memory before overhead. Large imports and saves can pause the UI.
-- No vendor editor windows, Windows DLL loader, native macOS plug-ins, live MIDI input, MIDI controller import, time stretching or crash recovery for unsaved edits. The supported plug-in layouts cover a subset of each API.
+- No Windows DLL loader, native macOS plug-ins, raw MIDI controller recording, MIDI output to hardware or automatic audio warping on tempo changes. The supported plug-in layouts cover a subset of each API.
 - Real USB hardware and third-party commercial plug-ins still need validation. The automated tests use controlled audio input and small compiled plug-in fixtures.

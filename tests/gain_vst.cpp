@@ -7,6 +7,61 @@
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
+#ifdef TEST_HOST
+#include "vst_view.h"
+#include <cstdlib>
+#include <unistd.h>
+struct TestView final : IPlugView {
+    unsigned refs = 1;
+    IPlugFrame* frame = nullptr;
+    IComponentHandler* handler = nullptr;
+    tresult queryInterface(const TUID, void** out) override {
+        *out = nullptr;
+        return kNoInterface;
+    }
+    uint32 addRef() override { return ++refs; }
+    uint32 release() override {
+        auto left = --refs;
+        if (!left)
+            delete this;
+        return left;
+    }
+    tresult setFrame(IPlugFrame* f) override {
+        frame = f;
+        return kResultOk;
+    }
+    tresult isPlatformTypeSupported(FIDString type) override {
+        return std::strcmp(type, "X11EmbedWindowID") ? kResultFalse : kResultOk;
+    }
+    tresult attached(void* parent, FIDString type) override {
+        if (!parent || !frame || !handler || isPlatformTypeSupported(type) != kResultOk)
+            return kResultFalse;
+        Linux::IRunLoop* loop = nullptr;
+        if (frame->queryInterface(Linux::IRunLoop_iid, reinterpret_cast<void**>(&loop)) != kResultOk ||
+            !loop)
+            return kResultFalse;
+        loop->release();
+        ViewRect bounds{0, 0, 480, 320};
+        frame->resizeView(this, &bounds);
+        handler->beginEdit(50);
+        handler->performEdit(50, .375);
+        handler->endEdit(50);
+        return kResultOk;
+    }
+    tresult removed() override { return kResultOk; }
+    tresult onWheel(float) override { return kResultFalse; }
+    tresult onKeyDown(char16, int16, int16) override { return kResultFalse; }
+    tresult onKeyUp(char16, int16, int16) override { return kResultFalse; }
+    tresult getSize(ViewRect* r) override {
+        *r = {0, 0, 480, 320};
+        return kResultOk;
+    }
+    tresult onSize(ViewRect*) override { return kResultOk; }
+    tresult onFocus(TBool) override { return kResultOk; }
+    tresult canResize() override { return kResultFalse; }
+    tresult checkSizeConstraint(ViewRect*) override { return kResultFalse; }
+};
+#endif
 struct Gain final : IComponent, IAudioProcessor, IEditController {
     unsigned refs = 1;
     float gain = .5f;
@@ -71,8 +126,23 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
         gain = v;
         return kResultOk;
     }
-    tresult setComponentHandler(IComponentHandler*) override { return kResultOk; }
-    IPlugView* createView(FIDString) override { return nullptr; }
+    IComponentHandler* handler = nullptr;
+    tresult setComponentHandler(IComponentHandler* h) override {
+        handler = h;
+        return kResultOk;
+    }
+    IPlugView* createView(FIDString type) override {
+#ifdef TEST_HOST
+        if (std::strcmp(type, "editor"))
+            return nullptr;
+        auto* view = new TestView;
+        view->handler = handler;
+        return view;
+#else
+        (void)type;
+        return nullptr;
+#endif
+    }
     tresult setBusArrangements(SpeakerArrangement*, int32, SpeakerArrangement*, int32) override {
         return kResultOk;
     }
@@ -101,6 +171,12 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
             if (q->getParameterId() == 50 && q->getPoint(0, at, v) == kResultOk)
                 gain = v;
         }
+#ifdef TEST_HOST
+        if (gain == 0)
+            std::abort();
+        if (gain == 1)
+            usleep(800000);
+#endif
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < d.numSamples; ++i)
                 d.outputs[0].channelBuffers32[ch][i] =

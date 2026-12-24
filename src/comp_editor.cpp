@@ -74,6 +74,7 @@ class CompEditor final : public QDialog {
             preview.parts = {{lane.begin, lane.end, i}};
         }
         c.sample = compSample(std::move(preview));
+        c.warp.reset();
         if (i >= 0 || changedAudio())
             c.vocal.reset();
         if (solo->isChecked()) {
@@ -198,6 +199,7 @@ class CompEditor final : public QDialog {
     Clip result() const {
         auto c = clip;
         c.sample = compSample(edit);
+        c.warp.reset();
         if (changedAudio())
             c.vocal.reset();
         return c;

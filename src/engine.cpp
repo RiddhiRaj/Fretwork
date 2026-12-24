@@ -52,7 +52,7 @@ void synth(Voice voice, const Note& note, Frame off, int count, float* l, float*
         r[i] += v * env;
     }
 }
-void mixClip(const Clip& c, Voice voice, Frame pos, int n, float* l, float* r, bool external,
+void mixClip(const Clip& c, const Track& tr, Frame pos, int n, float* l, float* r, bool external,
              bool restart, Keys& keys, Stereo* selection) {
     if (pos + n <= c.start || pos > c.end())
         return;
@@ -90,7 +90,10 @@ void mixClip(const Clip& c, Voice voice, Frame pos, int n, float* l, float* r, b
     for (const auto& note : c.notes) {
         Frame onset = c.start + note.start - c.offset;
         Frame from = std::max(c.start, onset);
-        Frame to = std::min(c.end(), onset + note.length);
+        const Pad* pad = external ? nullptr : tr.pad(note.pitch);
+        bool drum = tr.voice == Voice::Drums;
+        Frame duration = pad && drum ? pad->duration(note.pitch, true) : note.length;
+        Frame to = std::min(c.end(), onset + duration);
         if (from >= to || from >= pos + n || to < pos)
             continue;
         if (external) {
@@ -100,8 +103,13 @@ void mixClip(const Clip& c, Voice voice, Frame pos, int n, float* l, float* r, b
                 keys.push({int(to - pos), note.pitch, 0, false});
         } else {
             Frame begin = std::max(first, from);
-            if (to > begin)
-                synth(voice, note, begin - onset, int(std::min(to, end) - begin), l + (begin - pos),
+            if (to <= begin)
+                continue;
+            if (pad)
+                pad->play(note, begin - onset, int(std::min(to, end) - begin), l + (begin - pos),
+                          r + (begin - pos), drum);
+            else if (!tr.sampled())
+                synth(tr.voice, note, begin - onset, int(std::min(to, end) - begin), l + (begin - pos),
                       r + (begin - pos));
         }
     }
@@ -131,12 +139,12 @@ void fader(const Track& t, Frame pos, int n, bool playing, float* l, float* r) {
     }
 }
 } // namespace
-void Keys::push(Key e) {
+void Keys::push(Key e, bool keepOrder) {
     if (size >= int(events.size()))
         return;
     int j = size++;
-    while (j > 0 &&
-           (events[j - 1].at > e.at || (events[j - 1].at == e.at && !e.down && events[j - 1].down))) {
+    while (j > 0 && (events[j - 1].at > e.at ||
+                     (!keepOrder && events[j - 1].at == e.at && !e.down && events[j - 1].down))) {
         events[j] = events[j - 1];
         --j;
     }
@@ -191,7 +199,23 @@ void resetPlugins(const Project& p) {
 }
 void MixGraph::process(const Project& p, MixTime time, int n, const Input* in, Stereo* out,
                        bool playing, bool click, bool restart, Meters* meters, int recordingTrack,
-                       bool priming, bool drain) {
+                       bool priming, bool drain, const Recorder* group, LiveInput* live) {
+    int target = live ? live->track.load() : -1;
+    if (target != liveIndex) {
+        livePath.reset();
+        liveIndex = target;
+        if (target >= 0 && target < int(channels.size())) {
+            livePath.set(target);
+            for (int i : order)
+                if (livePath[i]) {
+                    auto& c = channels[i];
+                    if (c.output.target >= 0)
+                        livePath.set(c.output.target);
+                    for (auto& send : c.sends)
+                        livePath.set(send.target);
+                }
+        }
+    }
     std::fill_n(out, n, Stereo{});
     for (int i : order)
         if (channels[i].solo != p.tracks[i].solo) {
@@ -233,7 +257,7 @@ void MixGraph::process(const Project& p, MixTime time, int n, const Input* in, S
             peak(meters->tracks[index], dry);
         }
         const bool listen = t.monitor && in && !direct;
-        if (!playing && !listen && !(c.downstreamOfMonitor && in && !direct))
+        if (!playing && !listen && !livePath[index] && !(c.downstreamOfMonitor && in && !direct))
             continue;
         if (t.mixChannel()) {
             for (int i = 0; i < n; ++i) {
@@ -253,13 +277,62 @@ void MixGraph::process(const Project& p, MixTime time, int n, const Input* in, S
                     keys.push({0, pitch, 0, false});
             c.held.reset();
         }
-        if (playing && !drain && index != recordingTrack && !t.clips.empty()) {
+        if (playing && !drain && index != recordingTrack && !t.clips.empty() &&
+            !(group && group->includes(index))) {
             for (const auto& clip : t.clips)
-                mixClip(clip, t.voice, pos, n, l, r, c.externalInstrument, restart, keys, scratch);
+                mixClip(clip, t, pos, n, l, r, c.externalInstrument, restart, keys, scratch);
             for (int i = 0; i < keys.size; ++i) {
                 auto& e = keys.events[i];
                 if (unsigned(e.pitch) < 128)
                     c.held[e.pitch] = e.down;
+            }
+        }
+        if (index == target && live) {
+            Key e;
+            const bool stop = live->panic.exchange(false);
+            // Leave live events queued when a dense playback block fills the plug-in's
+            // event list. Losing a release would leave that key held indefinitely.
+            const int limit =
+                c.externalInstrument ? std::min(128, int(keys.events.size()) - keys.size) : 128;
+            for (int count = 0; count < (stop ? 512 : limit) && live->incoming.pop(e); ++count) {
+                if (stop)
+                    continue;
+                auto& note = live->notes[e.pitch];
+                if (c.externalInstrument)
+                    // A tap may start and end in the same callback. Keep its wire order.
+                    keys.push(e, true);
+                if (e.down) {
+                    Frame length = maxTime;
+                    if (auto* pad = t.pad(e.pitch); pad && !c.externalInstrument) {
+                        length = pad->duration(e.pitch, t.voice == Voice::Drums);
+                    }
+                    note = {0, length, e.pitch, e.velocity};
+                } else if (t.voice != Voice::Drums || c.externalInstrument)
+                    note.length =
+                        std::min(note.length, note.start + Frame(c.externalInstrument ? 0 : 256));
+            }
+            for (auto& note : live->notes) {
+                if (note.start >= note.length)
+                    continue;
+                if (stop) {
+                    if (c.externalInstrument) {
+                        if (keys.size == int(keys.events.size())) {
+                            live->panic = true;
+                            continue;
+                        }
+                        keys.push({0, note.pitch, 0, false}, true);
+                    }
+                    note = {};
+                    continue;
+                }
+                int count = int(std::min<Frame>(n, note.length - note.start));
+                if (!c.externalInstrument) {
+                    if (auto* pad = t.pad(note.pitch))
+                        pad->play(note, note.start, count, l, r, t.voice == Voice::Drums);
+                    else if (!t.sampled())
+                        synth(t.voice, note, note.start, count, l, r);
+                }
+                note.start += count;
             }
         }
         if (listen)
@@ -516,6 +589,19 @@ void Engine::captureState(Project& p) {
     }
     resume();
 }
+void Engine::targetMidi(int index) {
+    park();
+    int previous = midi.track.load();
+    if (current && previous >= 0 && previous < int(current->project.tracks.size()))
+        for (auto& s : current->project.tracks[previous].rack)
+            if (s.unit && s.unit->instrument)
+                s.unit->reset();
+    midi.incoming.clear();
+    midi.notes = {};
+    midi.panic = false;
+    midi.track = index;
+    resume();
+}
 void Engine::startTake(Recorder& take) {
     park();
     seek(take.start);
@@ -549,7 +635,7 @@ void Engine::process(const Input* in, Stereo* out, int frames) {
     bool play = playing.load();
     const bool cycling = take && take->cycle;
     const Frame left = cycling ? take->start : p.left, right = cycling ? left + take->cycle : p.right;
-    const bool repeat = cycling || (!take && p.loop && right > left);
+    const bool repeat = cycling || (!take && !midiRecording.load() && p.loop && right > left);
     const bool loopChanged = lastLeft != (repeat ? left : 0) || lastRight != (repeat ? right : 0);
     lastLeft = repeat ? left : 0;
     lastRight = repeat ? right : 0;
@@ -592,9 +678,10 @@ void Engine::process(const Input* in, Stereo* out, int frames) {
         // Start the dry recording with the audible transport, never with
         // the future frames used to fill a compensated playback pipeline.
         if (take && play && input && !pending)
-            take->capture(p.tracks[take->track], input, n);
+            take->captureGroup(p, input, n);
         graph.process(p, {cursor, left, right, repeat ? sinceWrap : -1}, n, input, out + done, play,
-                      p.click, restart, &meters, cycling ? take->track : -1, pending > 0);
+                      p.click, restart, &meters, -1, pending > 0, false, cycling ? take : nullptr,
+                      &midi);
         if (play) {
             cursor += n;
             if (sinceWrap >= 0)

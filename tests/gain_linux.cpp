@@ -70,8 +70,17 @@ extern "C" AEffect* VSTPluginMain(audioMasterCallback host) {
     int32_t latency = FixtureDelay::frames;
     std::memcpy(fx->empty3, &latency, sizeof latency);
     fx->numParams = 1;
+    fx->flags |= effFlagsHasEditor;
+    fx->ptr1 = reinterpret_cast<void*>(host);
     fx->unknown_float = .5f;
     fx->dispatcher = [](AEffect* f, int code, int, intptr_t, void* ptr, float) -> intptr_t {
+        if (code == effEditGetRect) {
+            static int16_t bounds[]{0, 0, 240, 400};
+            *static_cast<int16_t**>(ptr) = bounds;
+        }
+        if (code == effEditOpen && ptr)
+            reinterpret_cast<audioMasterCallback>(f->ptr1)(f, audioMasterAutomate, 0, 0, nullptr,
+                                                           .375f);
         if (code == effGetParamName || code == effGetEffectName)
             std::strcpy(static_cast<char*>(ptr), "Gain");
         if (code == effMainsChanged)

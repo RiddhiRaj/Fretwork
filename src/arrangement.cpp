@@ -333,14 +333,18 @@ void Arrangement::paintEvent(QPaintEvent*) {
     drawLaneValues(g);
     if (w.take) {
         g.setClipRect(sidebar, ruler, W - sidebar, H - ruler);
-        int y = trackY(w.take->track);
-        int a = std::max(sidebar, x(w.take->start)), b = x(pos);
-        g.fillRect(a, y + 5, b - a, row - 10, QColor(250, 75, 96, 115));
-        g.setPen(Qt::white);
-        auto frames = w.take->frames.load();
-        auto text =
-            w.take->cycle ? QString("Take %1    ·    ").arg(1 + frames / w.take->cycle) : "Recording  ";
-        g.drawText(a + 10, y + row / 2, text + clockText(frames));
+        for (int i = 0; i < int(w.p.tracks.size()); ++i) {
+            if (!w.take->includes(i))
+                continue;
+            int y = trackY(i);
+            int a = std::max(sidebar, x(w.take->start)), b = x(pos);
+            g.fillRect(a, y + 5, b - a, row - 10, QColor(250, 75, 96, 115));
+            g.setPen(Qt::white);
+            auto frames = w.take->frames.load();
+            auto text = w.take->cycle ? QString("Take %1    ·    ").arg(1 + frames / w.take->cycle)
+                                      : "Recording  ";
+            g.drawText(a + 10, y + row / 2, text + clockText(frames));
+        }
     }
     g.setClipRect(sidebar, 0, W - sidebar, H);
     int px = x(pos);
@@ -396,15 +400,12 @@ void Arrangement::mousePressEvent(QMouseEvent* e) {
                 t.solo = !t.solo;
             else if (t.voice == Voice::Audio) {
                 if (mx < 99) {
-                    bool arm = !t.armed;
-                    for (auto& other : p.tracks)
-                        other.armed = false;
-                    t.armed = arm;
+                    t.armed = !t.armed;
                 } else {
                     if (!w.device.captureActive())
                         w.configure();
                     if (w.device.captureActive()) {
-                        int needed = t.input < 0 ? 2 : t.input + 1;
+                        int needed = t.inputsNeeded();
                         if (!t.monitor && needed > w.config.channels)
                             w.message("Choose an enabled input channel before monitoring");
                         else
@@ -570,7 +571,7 @@ Roll::Roll(Window& win) : w(win) {
         for (auto& n : c->notes)
             min = std::min(min, n.pitch);
         bottom = std::max(0, min - 2);
-    } else if (w.track().voice == Voice::Kit)
+    } else if (w.track().voice == Voice::Kit || w.track().voice == Voice::Drums)
         bottom = 34;
     setToolTip("Click to place or remove a note. Right-click a note for length and velocity. Scroll to "
                "change octaves.");

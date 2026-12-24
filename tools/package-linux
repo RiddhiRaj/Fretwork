@@ -50,7 +50,7 @@ separate notices for the interfaces and pitch model.
 NOTICE
 find "$prefix" -type d -empty -delete
 printf 'Source: fretwork\n' > debian/control
-deps=$(dpkg-shlibdeps -O -e"$prefix/bin/fretwork")
+deps=$(dpkg-shlibdeps -O -e"$prefix/bin/fretwork" -e"$prefix/bin/fretwork-plugin-host")
 [[ "$deps" == shlibs:Depends=?* ]]
 mkdir debian/fretwork/DEBIAN
 cat > debian/fretwork/DEBIAN/control <<CONTROL

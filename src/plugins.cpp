@@ -224,8 +224,51 @@ struct Legacy final : Plugin {
     Ports ports;
     VstTimeInfo timing{};
     std::vector<float> last;
-    static intptr_t host(AEffect* f, int op, int, intptr_t, void* ptr, float) {
+    bool opened = false;
+    void editorValues(std::span<const float> values) override {
+        for (size_t i = 0; i < values.size(); ++i)
+            fx->setParameter(fx, int(i), values[i]);
+    }
+    bool attachEditor(uintptr_t parent) override {
+        if (!(fx->flags & effFlagsHasEditor))
+            return false;
+        struct Bounds {
+            int16_t top, left, bottom, right;
+        };
+        Bounds* rect = nullptr;
+        call(effEditGetRect, 0, 0, &rect);
+        if (rect && resizeView)
+            resizeView(rect->right - rect->left, rect->bottom - rect->top);
+        opened = call(effEditOpen, 0, 0, reinterpret_cast<void*>(parent)) != 0;
+        if (!opened)
+            return false;
+        rect = nullptr;
+        call(effEditGetRect, 0, 0, &rect);
+        if (rect && resizeView)
+            resizeView(rect->right - rect->left, rect->bottom - rect->top);
+        return true;
+    }
+    void detachEditor() override {
+        if (opened)
+            call(effEditClose);
+        opened = false;
+    }
+    void idle() override {
+        if (opened)
+            call(effEditIdle);
+    }
+    static intptr_t host(AEffect* f, int op, int index, intptr_t value, void* ptr, float param) {
+        auto* self = f ? static_cast<Legacy*>(f->user) : nullptr;
         switch (op) {
+        case audioMasterAutomate:
+            if (self && self->edited)
+                self->edited(index, param);
+            return 1;
+        case audioMasterSizeWindow:
+            if (!self || !self->resizeView)
+                return 0;
+            self->resizeView(index, int(value));
+            return 1;
         case audioMasterVersion:
             return 2400;
         case audioMasterGetSampleRate:
@@ -295,6 +338,7 @@ struct Legacy final : Plugin {
         }
     }
     ~Legacy() override {
+        detachEditor();
         call(effMainsChanged);
         call(effClose);
     }
@@ -393,7 +437,7 @@ QStringList pluginFiles(const QStringList& extra) {
     }
     return found.values();
 }
-Slot load(const Descriptor& d, const QByteArray& state) {
+Slot loadLocal(const Descriptor& d, const QByteArray& state) {
     Slot s;
     s.desc = d;
     s.state = state;

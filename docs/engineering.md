@@ -11,7 +11,20 @@ The engine has one publisher and one audio reader. The publisher copies the proj
 - `src/project.cpp` runs the take writer on a separate thread. The audio thread enqueues dry samples in a 262,144-frame ring. The writer updates the WAV header periodically. Capture stops on a reported write failure or ring overflow. Media, exports and manifests use exclusive temporary files followed by a same-directory rename.
 - `src/tuner.cpp` reduces the sample rate at the input and computes a periodicity estimate on the GUI thread. Silence or a weak periodicity match yields no note.
 - `src/midi.cpp` translates note events between MIDI ticks and session frames. Repeated pitches on the same channel close the previous note. Sustain, controller data, program changes, tempo maps and SMPTE timebases are outside the current importer.
-- `src/plugins.cpp`, `src/clap.cpp` and `src/vst3.cpp` implement the native adapters. The GUI probes binaries via a child process. Trusted processors run in the host. Device changes, plug-in state capture and offline export can interrupt playback. The export path parks the callback so a plug-in instance cannot be processed concurrently by two threads.
+- `src/plugins.cpp`, `src/clap.cpp` and `src/vst3.cpp` implement the native adapters. The GUI probes binaries via a child process. External processors run in per-insert workers. Device changes, plug-in state capture and offline export can interrupt playback. The export path parks the callback so a plug-in instance cannot be processed concurrently by two threads.
+
+## Performance and sample editing
+
+- `src/live_midi.cpp` reads ALSA sequencer events on a 3 ms Qt timer. The mouse and typing keyboard use the same note handling, sustain and recording logic. The GUI enqueues events for the selected track on a bounded single-producer, single-consumer queue. The audio reader owns voice ages. A stopped transport processes the live track and its downstream routes. MIDI recording timestamps notes against the audible cursor and suspends looping.
+- `src/sampler.cpp` plays immutable stereo regions with fractional-rate interpolation. A drum hit rings past note-off within its clip. A chromatic voice scales speed by pitch relative to the pad root. The step editor writes ordinary notes. Preview publishes temporary track data.
+- `src/warp.cpp` uses the [Rubber Band C API](https://github.com/breakfastquay/rubberband/blob/default/rubberband/rubberband-c.h) with the R3 engine and linked channels. The offline passes study and process blocks of up to 4,096 frames. Monotone frame pairs include endpoints in the project. Omit the implicit origin in the R3 map. Check the exact output frame count before replacing a clip.
+- Format 6 stores pad media and settings, rendered warp audio, warp sources and markers. Negative input numbers map to consecutive stereo pairs, beginning with −1 for 1+2. Older manifests only support the first stereo pair.
+
+## Plug-in workers and recovery
+
+- `src/bridge.cpp` starts `fretwork-plugin-host` next to the app. Each worker has a shared memory region of fixed size and independent audio and control pipe pairs. A byte hands off a block and the reply releases it. The synchronous round trip adds scheduling cost per insert. A 40 ms audio timeout or worker exit fails the insert. The dry input passes through on failure and export aborts. The timeout can exceed the device buffer budget. Process isolation does not restrict file access.
+- `src/plugin_worker.cpp` keeps audio processing on a dedicated thread. A Qt event loop dispatches control requests and X11 editor events. Native VST2 windows use edit open, idle and close. `src/vst_frame.h` supplies the [Linux VST3 plug frame and run loop](https://github.com/steinbergmedia/vst3_pluginterfaces/blob/master/gui/iplugview.h). Editor parameter gestures reach the publisher through atomic values.
+- `src/recovery.cpp` takes a project snapshot on the GUI thread, drops active processor references, and writes immutable media and the manifest in the background. A per-directory lock excludes live instances. Restoration opens the newest unclaimed snapshot in safe mode with an empty save path. A successful save or discard marks the recovered copy resolved.
 
 ## Mixer routing and timing
 
@@ -24,7 +37,7 @@ The engine has one publisher and one audio reader. The publisher copies the proj
 
 ## Loop recording and take lanes
 
-- The recorder stores the start and cycle length at arm time. A zero cycle retains single-pass behavior. For loop capture, `Engine::process` wraps the transport at the exact sample boundary while the input writer advances continuously. Only the recording track's clip playback is silenced. Monitoring, metering and the backing mix still run.
+- The primary recorder and linked track writers share a start and cycle length. Each enabled track enqueues a dry stream to its own ring. Stop assembles all clips on a temporary project before publishing the group as a single edit. A zero cycle retains single-pass behavior. For loop capture, `Engine::process` wraps the transport at the exact sample boundary while the input writer advances continuously. Recording tracks suppress their own clip playback on loop passes. Monitoring, metering and the backing mix still run.
 - `src/comp.cpp` maps one dry WAV into lanes. Each lane maps a half-open interval in the comp to an offset in the underlying sample. Recording correction is applied once across the stream, so partial first and last passes describe only the available frames. Recording over a matching clip uses its source offset to preserve trims.
 - A swipe replaces the selected interval and merges adjacent parts using the same lane. `compSample` validates all media bounds and comp intervals, then prepares a sorted set of disjoint playback spans. At a join, a smoothstep ramp blends the two sources with complementary weights. Available overlap and half of each neighboring part limit its width. Missing coverage plays silence.
 - The mixer finds the first span by binary search, reads contiguous audio directly from each lane into a shared scratch block and computes both sides only during a fade. No sample buffers are allocated in the callback. The arrangement queries source peak indexes for the waveform. Pitch processing uses `Sample::region` to materialize only the requested region on the worker thread.
@@ -48,7 +61,7 @@ The pitch editor works on the original source audio before track inserts. The Qt
 - `src/detect_voice.cpp` resamples a mono analysis signal to 16 kHz. Tiny scans 64 ms windows spaced 20 ms apart using up to six CPU workers. Full scans every 10 ms. Both refine pitch every 10 ms from local waveform periods. Confidence and periodicity checks mark unvoiced frames. Sustained changes split voiced regions into editable notes.
 - `src/vocal.cpp` maps each note to a scale or manual target. A bidirectional filter smooths the requested shift within a voiced run. The renderer uses [pitch-synchronous overlap-add](https://www.fon.hum.uva.nl/praat/manual/overlap-add.html) with common stereo pulse positions and interpolation inside each grain. Shifts are limited to one octave. Bypassed notes and unvoiced frames keep their source samples.
 - `src/pitch_canvas.cpp` draws the measured and requested pitch contours. `src/vocal_editor.cpp` schedules a new render after a drag ends or controls settle. It discards obsolete renders. Preview and export both use the immutable stereo buffer in `VocalLayer`. Each distinct rendered layer costs about 23 MB per minute of edited source, including layers kept alive by arrangement undo.
-- Formats 2 through 5 support a shared table of edits with source offsets in samples, pitch in thousandths of a semitone and half-open note intervals in 10 ms units. Opening a project reconstructs the rendered buffers from the saved contours and dry audio. A split or duplicate shares its existing layer until edited. Projects without tuning, take lanes, automation or mixer routing options use format 1.
+- Formats 2 through 6 support a shared table of edits with source offsets in samples, pitch in thousandths of a semitone and half-open note intervals in 10 ms units. Opening a project reconstructs the rendered buffers from the saved contours and dry audio. A split or duplicate shares its existing layer until edited. Basic sessions use format 1.
 
 ## Regression checks
 
@@ -60,12 +73,15 @@ ctest --test-dir build --output-on-failure
 ./build/tests/fretwork_benchmark --comp
 ./build/tests/fretwork_benchmark --comp --automation
 ./build/tests/fretwork_benchmark --routing
+./build/tests/fretwork_benchmark --routing --isolated
 ./build/tests/fretwork_benchmark --routing --comp --automation
 ```
 
 The desktop test uses Qt offscreen and SDL's dummy driver. It exercises playback, note editing, clip duplication, undo, simulated recording, project save and reload. It writes UI captures in the build tree. The engine suite checks channel selection, dry takes, mixing, loop boundaries, simultaneous project publication, MIDI parsing, tempo changes, tuner accuracy, resampling, safe project loading, failed export preservation and compiled gain fixtures. The probe test exercises the child process entry point. These fixtures check a controlled subset of the host contracts. Commercial compatibility requires separate testing.
 
-The benchmark processes 4,000 timed callbacks after 200 warm-up iterations per configuration. It uses 128-frame buffers, individual stereo sample buffers and one built-in EQ per track. The `--comp` variant adds four takes per track with 16 sections and synchronized 8 ms crossfades. The `--automation` option adds three changing curves per track for volume, pan and EQ treble. The `--routing` option adds a group with keyed compression, pre/post sends to a shared room return and a 347-frame delay on one track. The options work together or individually. The benchmark excludes drivers, GUI drawing and third-party plug-ins. Compare distributions on the same machine with similar CPU power settings.
+The benchmark processes 4,000 timed callbacks after 200 warm-up iterations per configuration. It uses 128-frame buffers, individual stereo sample buffers and one built-in EQ per track. The `--comp` variant adds four takes per track with 16 sections and synchronized 8 ms crossfades. The `--automation` option adds three changing curves per track for volume, pan and EQ treble. The `--routing` option adds a group with keyed compression, pre/post sends to a shared room return and a 347-frame delay on one track. The `--isolated` option adds a VST3 gain fixture in a worker. Combine these options as needed. The benchmark excludes drivers, GUI drawing and commercial plug-ins. Compare distributions on the same machine with similar CPU power settings.
+
+The `production` and `production_editor` tests exercise MIDI, sample playback, step edits, stereo warp, multitrack takes, persistence and crash recovery. The desktop test exits a separate process without cleanup and reopens its autosave. The `isolation` test drives compiled plug-ins through their editor hooks and checks worker failure, timeout, reload and export handling. It uses a test window handle and checks fallback without a display. With a working X11 display, run `FRETWORK_TEST_X11=1 ctest --test-dir build -R isolation --output-on-failure` to exercise real worker windows and editor callbacks. Check actual embedding separately with a vendor plug-in.
 
 The `routing` test checks nested buses, key alignment, pre/post sends, solo, feedback rejection, remapping, short loops, recording, automation, dynamic latency, project reload and WAV/FLAC boundaries. It also runs compiled fixtures with a 73-frame delay and two key channels in each enabled format. CTest isolates LV2 discovery in a fixture directory. The `routing_editor` test checks preview, cancellation, undo, invalid connections and bus and return meters with dummy playback. It saves `routing.png` and `routing-mixer.png` under `build/tests/`.
 
@@ -102,7 +118,7 @@ sha256sum --check SHA256SUMS
 apt-get --simulate install ./fretwork-0.1.0-alpha.2-ubuntu24.04-amd64.deb
 ```
 
-The script builds a fresh archive of HEAD, runs CTest, stages the installation, derives Debian dependencies from the executable and packages both binaries and corresponding source. It refuses to overwrite a previous output directory. Test the extracted executable with `--check-pitch` and `--render-demo` before tagging the same commit.
+The script builds a fresh archive of HEAD, runs CTest, stages the installation, derives Debian dependencies from the app and plug-in worker and packages both binaries and corresponding source. It refuses to overwrite a previous output directory. Test the extracted executable with `--check-pitch` and `--render-demo` before tagging the same commit.
 
 ## Optional storage-drive checkout
 
@@ -113,6 +129,6 @@ If the copy completed but the initial build or tests failed, run `./install-linu
 ## Further work
 
 1. Validate named USB devices at multiple buffer sizes. Add automated loopback measurement, clearer dropout reporting and device recovery.
-2. Test real plug-ins against the [VST3 interfaces](https://github.com/steinbergmedia/vst3_pluginterfaces) and [CLAP interfaces](https://github.com/free-audio/clap). Priorities are stable parameter identities, native editor integration, changing bus layouts and process isolation.
-3. Stream long source material from disk. Add recording recovery and background media import.
+2. Test real plug-ins against the [VST3 interfaces](https://github.com/steinbergmedia/vst3_pluginterfaces) and [CLAP interfaces](https://github.com/free-audio/clap). Priorities are stable parameter identities, vendor editor compatibility, changing bus layouts and worker scheduling under load.
+3. Stream long source material from disk. Add repair for interrupted takes and background media import.
 4. Extend the [MIDI file](https://midi.org/standard-midi-files-specification) path with live input, controller data and tempo maps. Add automation write modes, send automation and linked comp edits for multi-microphone takes.

@@ -8,7 +8,7 @@
 
 ## Play your first session
 
-**The new mixer is in the alpha.2 source build.** [Build from source](#build-from-source) to try buses, sends, returns, sidechains and automatic plug-in delay compensation. The alpha.1 download below predates those features.
+**[Build alpha.3 from source](#build-from-source)** for live MIDI, drum racks, sampling, warp editing, simultaneous recording, native VST windows, isolated plug-ins and crash recovery. It also includes the alpha.2 mixer. The alpha.1 download below predates both updates.
 
 On **Ubuntu 24.04 x86-64**, download the [Debian package](https://github.com/RiddhiRaj/Fretwork/releases/download/v0.1.0-alpha.1/fretwork-0.1.0-alpha.1-ubuntu24.04-amd64.deb). From the download directory, run
 
@@ -25,6 +25,17 @@ Press **Space** to play *Copper Sky*. All five tracks are ready, including an em
 - **Save the song.** **Ctrl+S** saves a `.fret` project. Keep its `.fret.media/` folder beside it. **Ctrl+E** exports the arrangement or loop to 24-bit WAV or FLAC.
 
 The [release notes](docs/releases/v0.1.0-alpha.1.md) cover checksums and the unpackaged Linux build. On other distributions, build against your system libraries.
+
+## Play and produce
+
+Open the **Studio** menu to record a MIDI take, load your own sounds or retime audio. [Follow the walkthrough](docs/guide.md#studio-tools).
+
+| [Live MIDI](docs/live-midi.png) | [Drum rack](docs/steps.png) | [Stretch and warp](docs/warp.png) |
+| --- | --- | --- |
+| [![Live MIDI keyboard and controller mapping](docs/live-midi.png)](docs/live-midi.png) | [![Drum rack with 16 sample pads and a step grid](docs/steps.png)](docs/steps.png) | [![A timing anchor moved between two waveforms](docs/warp.png)](docs/warp.png) |
+| **M** plays an instrument from an ALSA controller, mouse or computer keyboard. | **Ctrl+Shift+D** creates a rack. **B** reopens the sequencer. | **W** changes clip length in beats or seconds. Drag anchors to move individual hits. |
+
+To record several sources together, choose an input and enable **R** on each audio track, then press **R** on the keyboard. [Check your channel mapping](docs/hardware.md#check-several-inputs-together) before a session.
 
 ## Mix a session
 
@@ -47,16 +58,16 @@ The vocal editor includes **CREPE Tiny** for offline CPU pitch detection. An [op
 
 | Area | Available today |
 | --- | --- |
-| Tracking | Dry float WAV recording, input meters, chromatic tuner, metronome, software monitoring and loop recording |
+| Tracking | Simultaneous dry float WAV recording, input meters, chromatic tuner, metronome, software monitoring and loop recording |
 | Arrangement | Non-destructive trims, splits, fades, clip gain, undo, note editor, MIDI file import and export |
 | Mixer | Nested buses, pre/post-fader sends, returns, sidechains, delay compensation, low-latency monitoring and automation |
-| Instruments and effects | Keys, bass, drums, overdrive, tone stack, gate, compressor, tape delay and room |
+| Instruments and effects | Keys, bass, drums, sample pads, chromatic sampler, overdrive, tone stack, gate, compressor, tape delay and room |
 | Audio | SDL backends such as PipeWire, PulseAudio and ALSA, plus a JACK client |
 | Native Linux plug-ins | VST3, CLAP, LV2, LADSPA and optional legacy VST2 with [format-specific limits](docs/guide.md#plug-ins) |
 
-**Before a real session** check your [interface and timing](docs/hardware.md) and keep backups. The engine runs at 48 kHz with stereo output, one tempo, 4/4 and one armed audio track. Edited audio stays in memory. Large imports and saves can pause the interface.
+**Before a real session** check your [interface and timing](docs/hardware.md) and keep backups. The engine runs at 48 kHz with stereo output, one tempo, 4/4 and up to eight capture channels from one device or JACK graph. Edited audio stays in memory. Large imports and saves can pause the interface.
 
-Plug-ins use generic controls and run in the app once loaded. Only scan and load trusted binaries. Windows DLLs, vendor editor windows and live MIDI input are outside this alpha. See [all current limits](docs/guide.md#limits-in-01).
+Each external insert runs in a separate process. Use **Editor** on compatible native Linux VSTs under X11 or XWayland. Only scan and load trusted binaries. A stalled plug-in can still interrupt audio. [Recovery](docs/guide.md#recover-a-session) reopens the latest unfinished autosave with third-party inserts offline. See [all current limits](docs/guide.md#limits-in-01).
 
 ## Build from source
 
@@ -64,7 +75,8 @@ On Ubuntu 24.04, install the build dependencies and run the following in a check
 
 ```sh
 sudo apt install build-essential cmake ninja-build pkg-config qtbase5-dev libeigen3-dev \
-  libsdl2-dev libsamplerate0-dev libsndfile1-dev liblilv-dev libjack-jackd2-dev
+  libsdl2-dev libsamplerate0-dev libsndfile1-dev liblilv-dev libjack-jackd2-dev \
+  libasound2-dev libx11-dev librubberband-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure

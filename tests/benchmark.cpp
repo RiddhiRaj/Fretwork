@@ -1,4 +1,5 @@
 #include "comp.h"
+#include <QCoreApplication>
 #include <chrono>
 #include <iostream>
 using namespace fw;
@@ -22,10 +23,14 @@ struct LookaheadFixture final : Plugin {
 };
 
 int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    bool isolated = false;
     constexpr int count = 4000, period = 128;
     bool comp = false, automation = false, routing = false;
     for (int i = 1; i < argc; ++i) {
-        if (QByteArray(argv[i]) == "--comp")
+        if (QByteArray(argv[i]) == "--isolated")
+            isolated = true;
+        else if (QByteArray(argv[i]) == "--comp")
             comp = true;
         else if (QByteArray(argv[i]) == "--automation")
             automation = true;
@@ -35,6 +40,8 @@ int main(int argc, char** argv) {
             return 2;
     }
     std::cout << "128 frames at 48 kHz. Budget " << period * 1e6 / rate << " us. No drivers or GUI.\n";
+    if (isolated)
+        std::cout << "One isolated VST3 gain fixture.\n";
     if (comp)
         std::cout << "Four takes per track, 16 sections with synchronized 8 ms crossfades.\n";
     if (automation)
@@ -98,6 +105,13 @@ int main(int argc, char** argv) {
             p.tracks.push_back(std::move(group));
             p.tracks.push_back(std::move(room));
         }
+        std::shared_ptr<Plugin> worker;
+        if (isolated) {
+            auto slot = load(scanFile(app.applicationDirPath() + "/gain_vst.vst3").at(0));
+            slot.values[0] = 1;
+            worker = slot.unit;
+            p.tracks[routing ? tracks : 0].rack.push_back(std::move(slot));
+        }
         Engine engine;
         engine.publish(p);
         engine.playing = true;
@@ -116,6 +130,8 @@ int main(int argc, char** argv) {
             if (i >= 200)
                 timings.push_back(std::chrono::duration<double, std::micro>(stop - start).count());
         }
+        if (worker && worker->failed)
+            fail("Isolated benchmark processor failed");
         std::sort(timings.begin(), timings.end());
         std::cout << tracks << " stereo tracks, one EQ each: median " << timings[count / 2]
                   << " us, p99 " << timings[count * 99 / 100] << " us, max " << timings.back()

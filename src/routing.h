@@ -77,6 +77,8 @@ class MixGraph {
     void updateSolo(const Project&);
     bool fastMonitor = false;
     int total = 0;
+    int liveIndex = -1;
+    std::bitset<maxTracks> livePath;
 
   public:
     bool fresh = true;
@@ -88,6 +90,6 @@ class MixGraph {
     void reset();
     void process(const Project&, MixTime, int n, const Input*, Stereo*, bool playing, bool click,
                  bool restart, Meters* meters = nullptr, int recordingTrack = -1, bool priming = false,
-                 bool drain = false);
+                 bool drain = false, const Recorder* group = nullptr, LiveInput* live = nullptr);
 };
 } // namespace fw

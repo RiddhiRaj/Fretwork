@@ -205,7 +205,7 @@ void writeMidi(const Project& p, const QString& file) {
         if (events.empty())
             continue;
         int ch = 9;
-        if (track.voice != Voice::Kit) {
+        if (track.voice != Voice::Kit && track.voice != Voice::Drums) {
             if (channel == 9)
                 ++channel;
             ch = channel;

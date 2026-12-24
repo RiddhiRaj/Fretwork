@@ -92,8 +92,10 @@ MixGraph::MixGraph(const Project& p, bool realtime)
             auto& s = t.rack[j];
             auto& step = c.rack[j];
             step.identity = s.unit.get();
-            step.active = s.unit && !s.bypass;
-            if (step.active && s.unit->instrument)
+            if (!realtime && s.unit && s.unit->failed && !s.bypass)
+                fail("Restart or bypass the failed plug-in before export.");
+            step.active = s.unit && !s.bypass && !s.unit->failed;
+            if (s.unit && !s.bypass && s.unit->instrument)
                 c.externalInstrument = true;
             step.latency = step.active ? s.unit->latency.load() : 0;
             step.key = s.sidechain;
@@ -221,8 +223,9 @@ void MixGraph::updateSolo(const Project& p) {
 bool MixGraph::latencyChanged() const {
     for (auto& c : channels)
         for (auto& step : c.rack)
-            if (step.active && (step.identity->latency.load() != step.latency ||
-                                step.identity->restartRequested.load()))
+            if (step.active &&
+                (step.identity->failed || step.identity->latency.load() != step.latency ||
+                 step.identity->restartRequested.load()))
                 return true;
     return false;
 }
@@ -242,7 +245,8 @@ bool MixGraph::matches(const Project& p, bool checkLatency) const {
             auto& s = t.rack[j];
             auto& step = c.rack[j];
             if (step.identity != s.unit.get() || step.key != s.sidechain ||
-                step.active != bool(s.unit && !s.bypass) ||
+                step.active !=
+                    bool(s.unit && !s.bypass && (checkLatency ? !s.unit->failed : step.active)) ||
                 (checkLatency && step.active && step.latency != s.unit->latency.load()))
                 return false;
         }

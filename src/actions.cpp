@@ -53,6 +53,7 @@ void Window::remember() {
 }
 void Window::modified(bool rebuild) {
     dirty = true;
+    recovery.changed();
     engine.publish(p);
     refresh(rebuild);
 }
@@ -99,7 +100,9 @@ void Window::addTrack(Voice voice) {
     Track t;
     t.voice = voice;
     t.color = int(p.tracks.size() % 8);
-    if (t.mixChannel()) {
+    if (t.sampled())
+        t.name = voice == Voice::Drums ? "Drum rack" : "Sampler";
+    else if (t.mixChannel()) {
         int number = 1 + std::count_if(p.tracks.begin(), p.tracks.end(),
                                        [voice](const auto& old) { return old.voice == voice; });
         t.name = QString(voice == Voice::Bus ? "Bus %1" : "Return %1").arg(number);
@@ -190,6 +193,7 @@ void Window::clipMenu(QPoint global) {
     menu.addAction("Split at playhead", this, &Window::splitClipHere);
     if (c->sample) {
         menu.addAction("Edit take lanes…", this, &Window::editComp);
+        menu.addAction("Stretch and warp…    W", this, &Window::warpClip);
         menu.addAction("Edit vocal pitch…", this, &Window::editVocals);
         menu.addAction("Clip gain…", [this, c] {
             bool ok = false;
@@ -299,56 +303,59 @@ void Window::stop(bool rewind) {
         auto finished = std::move(take);
         finished->finish();
         protect([&] {
-            if (finished->frames == 0)
-                fail("No frames captured. Check the input device.");
-            auto source = readAudio(finished->path);
-            if (finished->cycle) {
-                sel.track = finished->track;
-                auto& clips = track().clips;
-                int match = -1;
-                for (int i = int(clips.size()) - 1; i >= 0; --i) {
-                    auto& c = clips[i];
-                    if (c.sample && c.start == finished->start && c.length == finished->cycle) {
-                        match = i;
-                        break;
+            auto next = p;
+            auto place = [&](const Recorder& item) {
+                if (!item.frames)
+                    fail("No frames captured. Check the input device.");
+                auto source = readAudio(item.path);
+                auto& tr = next.tracks.at(item.track);
+                auto& clips = tr.clips;
+                if (item.cycle) {
+                    int match = -1;
+                    for (int i = int(clips.size()) - 1; i >= 0; --i)
+                        if (clips[i].sample && clips[i].start == item.start &&
+                            clips[i].length == item.cycle) {
+                            match = i;
+                            break;
+                        }
+                    auto edit = loopTakes(source, item.cycle, config.offset,
+                                          match >= 0 ? clipTakes(clips[match]) : CompEdit{},
+                                          match >= 0 ? clips[match].offset : 0);
+                    if (match < 0) {
+                        match = int(clips.size());
+                        Clip c;
+                        c.name = tr.name + " comp";
+                        c.start = item.start;
+                        c.length = item.cycle;
+                        clips.push_back(c);
                     }
+                    clips[match].sample = compSample(std::move(edit));
+                    clips[match].vocal.reset();
+                    clips[match].warp.reset();
+                    return match;
                 }
-                auto e = loopTakes(source, finished->cycle, config.offset,
-                                   match >= 0 ? clipTakes(clips[match]) : CompEdit{},
-                                   match >= 0 ? clips[match].offset : 0);
-                int count = int(e.lanes.size());
-                auto sample = compSample(std::move(e));
-                remember();
-                if (match < 0) {
-                    Clip c;
-                    c.name = track().name + " comp";
-                    c.start = finished->start;
-                    c.length = finished->cycle;
-                    match = int(clips.size());
-                    clips.push_back(c);
-                }
-                clips[match].sample = std::move(sample);
-                sel.clip = match;
-                modified();
-                message(QString("%1 take lanes saved    ·    Press C to comp    ·    ").arg(count) +
-                        finished->path);
-                return;
-            }
-            Clip c;
-            c.name = QFileInfo(finished->path).completeBaseName();
-            c.sample = std::move(source);
-            Frame start = finished->start - config.offset;
-            c.start = std::max(Frame(0), start);
-            c.offset = std::max(Frame(0), -start);
-            c.length = std::min(Frame(c.sample->audio.size()) - c.offset, maxTime - c.start);
-            if (c.length <= 0)
-                fail("Take shorter than the recording offset");
+                Clip c;
+                c.name = QFileInfo(item.path).completeBaseName();
+                c.sample = std::move(source);
+                Frame start = item.start - config.offset;
+                c.start = std::max(Frame(0), start);
+                c.offset = std::max(Frame(0), -start);
+                c.length = std::min(c.sample->frames() - c.offset, maxTime - c.start);
+                if (c.length <= 0)
+                    fail("Take shorter than the recording offset");
+                clips.push_back(std::move(c));
+                return int(clips.size()) - 1;
+            };
+            int first = place(*finished);
+            for (auto& other : finished->linked)
+                place(*other);
             remember();
-            sel.track = finished->track;
-            sel.clip = int(track().clips.size());
-            track().clips.push_back(c);
+            p = std::move(next);
+            sel = {finished->track, first};
             modified();
-            message("Dry take saved    ·    " + finished->path);
+            message(
+                QString("Saved %1 synchronized track(s)    ·    ").arg(1 + finished->linked.size()) +
+                (finished->cycle ? "Press C to comp    ·    " : "") + finished->path);
         });
         if (finished->failed) {
             error("Recording was interrupted. Check the take at\n" + finished->path);
@@ -383,39 +390,47 @@ void Window::startRecording(bool cycle) {
         return;
     }
     refresh(false);
-    int index = -1;
+    std::vector<int> armed;
     for (int i = 0; i < int(p.tracks.size()); ++i)
-        if (p.tracks[i].armed)
-            index = i;
-    if (index < 0) {
+        if (p.tracks[i].armed && p.tracks[i].voice == Voice::Audio)
+            armed.push_back(i);
+    if (armed.empty()) {
         if (track().voice != Voice::Audio) {
-            message("Select an audio track or arm one with R");
+            message("Select an audio track or arm tracks with R");
             return;
         }
-        index = sel.track;
+        armed.push_back(sel.track);
     }
     if (!device.captureActive())
         configure();
     if (!device.captureActive())
         return;
-    int source = p.tracks[index].input;
-    if ((source == -1 ? 2 : source + 1) > config.channels) {
-        error("Enable the required capture channels in Audio setup.");
-        return;
+    for (int index : armed) {
+        if (p.tracks[index].inputsNeeded() > config.channels) {
+            error(p.tracks[index].name +
+                  " needs more capture channels. Enable the input in Audio setup.");
+            return;
+        }
     }
-    QString name = "Take " + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + ".wav";
+    auto stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");
     protect([&] {
         returnTo = cycle ? p.left : engine.position.load();
-        take = std::make_unique<Recorder>(sessionsDir() + "/Takes/" + name, index, returnTo,
-                                          cycle ? p.right - p.left : 0);
-        sel = {index, -1};
+        auto writer = [&](int i) {
+            QString name = QString("/Takes/Take %1 - %2.wav").arg(stamp).arg(i + 1, 2, 10, QChar('0'));
+            return std::make_unique<Recorder>(sessionsDir() + name, i, returnTo,
+                                              cycle ? p.right - p.left : 0);
+        };
+        auto group = writer(armed.front());
+        for (size_t i = 1; i < armed.size(); ++i)
+            group->linked.push_back(writer(armed[i]));
+        take = std::move(group);
+        sel = {armed.front(), -1};
         track().armed = true;
         startDrops = device.dropouts();
         engine.publish(p);
         engine.startTake(*take);
-        message(cycle
-                    ? "Recording takes    ·    Each pass adds a lane    ·    R to finish"
-                    : "Recording dry input    ·    " + name + "    ·    Loop suspended during capture");
+        message(cycle ? "Recording takes    ·    Each pass adds a lane    ·    R to finish"
+                      : QString("Recording %1 dry track(s)    ·    R to finish").arg(armed.size()));
         refresh();
     });
 }
@@ -443,10 +458,16 @@ bool Window::save(bool as) {
             file += ".fret";
     }
     try {
+        if (recovery.owns(file))
+            fail("Choose another name for the project. Fretwork is using this file for autosave.");
         Project saved = p;
         saved.name = QFileInfo(file).completeBaseName();
         engine.captureState(saved);
         writeProject(saved, file);
+        recovery.clear();
+        for (size_t i = 0; i < p.tracks.size(); ++i)
+            for (size_t j = 0; j < p.tracks[i].rack.size(); ++j)
+                p.tracks[i].rack[j].state = saved.tracks[i].rack[j].state;
         p.name = saved.name;
         isDemo = false;
         path = file;
@@ -460,6 +481,8 @@ bool Window::save(bool as) {
     }
 }
 void Window::replace(Project project, QString file, bool demo) {
+    if (dirty)
+        recovery.clear();
     view->resetEditing(true);
     engine.playing = false;
     engine.seek(0);
@@ -477,6 +500,20 @@ void Window::replace(Project project, QString file, bool demo) {
     QTimer::singleShot(0, view, &Arrangement::fit);
     message(demo ? "Demo session    ·    Space to play    /    Ctrl+N for a blank session"
                  : "Drop audio to import    /    Ctrl+T to add a track");
+}
+void Window::recover(QString file) {
+    try {
+        QStringList warnings;
+        auto project = readProject(file, false, warnings);
+        replace(std::move(project));
+        dirty = true;
+        recovery.changed();
+        refresh(false);
+        message(
+            "Recovered unsaved session    ·    External inserts offline    ·    Ctrl+S to save a copy");
+    } catch (const std::exception& e) {
+        message("Could not recover " + file + "    ·    " + QString::fromUtf8(e.what()));
+    }
 }
 void Window::open(QString file) {
     if (!discard())
@@ -549,9 +586,10 @@ void Window::importAudio(QStringList files) {
     });
 }
 void Window::closeEvent(QCloseEvent* e) {
-    if (discard())
+    if (discard()) {
+        recovery.clear();
         e->accept();
-    else
+    } else
         e->ignore();
 }
 void Window::dragEnterEvent(QDragEnterEvent* e) {

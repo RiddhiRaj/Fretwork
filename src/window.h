@@ -1,5 +1,6 @@
 #pragma once
 #include "device.h"
+#include "recovery.h"
 #include <QColor>
 #include <QIcon>
 #include <QMainWindow>
@@ -120,7 +121,9 @@ class Window : public QMainWindow {
     QToolButton *play, *record, *loop, *click, *audio;
     QSlider* master;
     QSpinBox* tempo;
-    QTimer timer;
+    QTimer timer, autosave;
+    Recovery recovery;
+    void recover(QString file);
     std::array<float, maxTracks> peaks{};
     float left = 0, right = 0, input = 0;
     QWidget* meter;
@@ -161,6 +164,14 @@ class Window : public QMainWindow {
     void configure();
     void tune();
     void editVocals();
+    void warpClip();
+    void sampleEditor();
+    void liveMidi();
+    void addSampler(bool drums);
+    void pluginEditor(int index);
+    void restartPlugin(int index);
+    void syncPlugins();
+    std::vector<std::weak_ptr<Plugin>> editors;
     void editComp();
     void importTakes(QStringList files = {});
     void recordTakes();

@@ -49,6 +49,21 @@ struct Note {
     int pitch;
     float velocity;
 };
+struct Warp {
+    std::shared_ptr<const Sample> source;
+    std::vector<std::pair<Frame, Frame>> markers;
+};
+struct Pad {
+    std::shared_ptr<const Sample> sample;
+    QString name;
+    int root = 60;
+    float db = 0, tune = 0;
+    Frame first = 0, end = 0;
+    bool reverse = false;
+    Frame duration(int pitch, bool drum) const;
+    void play(const Note&, Frame offset, int count, float* l, float* r, bool drum) const;
+};
+using PadBank = std::array<Pad, 16>;
 struct VocalLayer;
 struct Clip {
     QString name;
@@ -58,6 +73,7 @@ struct Clip {
     float gain = 0;
     Frame fadeIn = 0, fadeOut = 0;
     std::shared_ptr<const VocalLayer> vocal;
+    std::shared_ptr<const Warp> warp;
     Frame end() const { return start + length; }
 };
 struct Key {
@@ -68,7 +84,7 @@ struct Key {
 struct Keys {
     std::array<Key, 256> events;
     int size = 0;
-    void push(Key e);
+    void push(Key e, bool keepOrder = false);
 };
 // Points use session frames and the control's own units (dB, pan, or 0..1).
 struct Automation {
@@ -111,6 +127,17 @@ struct Plugin {
     bool instrument = false, acceptsSidechain = false;
     std::atomic<unsigned> latency{0};
     std::atomic<bool> restartRequested{false};
+    std::atomic<bool> failed{false};
+    // Worker callbacks and host commands for native interfaces.
+    std::function<void(int, float)> edited;
+    std::function<void(int, int)> resizeView;
+    virtual bool attachEditor(uintptr_t) { return false; }
+    virtual void detachEditor() {}
+    bool failureReported = false;
+    virtual bool showEditor(std::span<const float>) { return false; }
+    virtual void closeEditor() {}
+    virtual void editorValues(std::span<const float>) {}
+    virtual bool collectEdits(std::vector<float>&) { return false; }
     virtual void reactivate() {}
     virtual ~Plugin() = default;
     virtual void process(float* l, float* r, int n, std::span<const float> values,
@@ -133,7 +160,7 @@ struct Slot {
     int sidechain = -1;
     void process(float* l, float* r, int n, const Context&) const;
 };
-enum class Voice { Audio, Keys, Bass, Kit, Bus, Return };
+enum class Voice { Audio, Keys, Bass, Kit, Bus, Return, Drums, Sampler };
 struct Send {
     int target;
     float db = -12;
@@ -143,7 +170,7 @@ struct Send {
 struct Track {
     QString name = "Audio 1";
     Voice voice = Voice::Audio;
-    int color = 0, input = 0; // -1 is stereo pair 1+2
+    int color = 0, input = 0; // Negative values select stereo pairs, -1 for 1+2, -2 for 3+4, etc.
     bool monitor = false, mute = false, solo = false, armed = false;
     float db = 0, pan = 0;
     std::vector<Clip> clips;
@@ -151,11 +178,19 @@ struct Track {
     Automation volume, balance;
     int output = -1; // -1 is the stereo master
     std::vector<Send> sends;
+    std::shared_ptr<const PadBank> pads;
+    bool sampled() const { return voice == Voice::Sampler || voice == Voice::Drums; }
+    const Pad* pad(int pitch) const {
+        int i = voice == Voice::Drums ? pitch - 36 : 0;
+        return sampled() && pads && i >= 0 && i < 16 ? &(*pads)[i] : nullptr;
+    }
     bool mixChannel() const { return voice == Voice::Bus || voice == Voice::Return; }
     bool instrument() const { return voice != Voice::Audio && !mixChannel(); }
     bool hasAutomation() const;
+    int inputsNeeded() const { return input < 0 ? -2 * input : input + 1; }
     Stereo source(const Input& in) const {
-        return input < 0 ? Stereo{in[0], in[1]} : Stereo{in[input], in[input]};
+        int right = inputsNeeded() - 1;
+        return {in[input < 0 ? right - 1 : right], in[right]};
     }
 };
 struct Project {
@@ -241,19 +276,30 @@ template <class T, size_t capacity> class Ring {
 // Single-note detector. Only the decimator runs in the audio callback.
 class Tuner {
     Ring<float, 8192> samples;
-    std::atomic<int> channel{-2};
+    std::atomic<int> channel{maxInputs};
     int count = 0;
     float sum = 0;
 
   public:
     void listen(int input);
-    void stop() { channel = -2; }
+    void stop() { channel = maxInputs; }
     void send(const Input* in, int n);
     float frequency();
 };
 
 // One publisher on the application thread, one reader in the output callback.
 // Retire old sessions and their last plug-in references only on the application thread.
+struct LiveInput {
+    std::atomic<int> track{-1};
+    Ring<Key, 512> incoming;
+    std::atomic<bool> panic{false};
+    std::array<Note, 128> notes{};
+    void send(int pitch, float velocity) {
+        if (pitch >= 0 && pitch < 128 &&
+            !incoming.push({0, pitch, std::clamp(velocity, 0.f, 1.f), velocity > 0}))
+            panic = true;
+    }
+};
 class MixGraph;
 class Engine {
     struct Snapshot {
@@ -274,6 +320,9 @@ class Engine {
   public:
     Meters meters;
     Tuner tuner;
+    LiveInput midi;
+    std::atomic<bool> midiRecording{false};
+    void targetMidi(int track);
     std::atomic<Frame> position{0};
     std::atomic<bool> playing{false};
     std::atomic<int> loadPermille{0};
@@ -297,6 +346,12 @@ class Recorder {
 
   public:
     const QString path;
+    // The first armed track owns the synchronized writers for the same take.
+    std::vector<std::unique_ptr<Recorder>> linked;
+    bool includes(int index) const {
+        return index == track || std::any_of(linked.begin(), linked.end(),
+                                             [index](auto& item) { return item->track == index; });
+    }
     const int track;
     const Frame start;
     const Frame cycle;
@@ -304,6 +359,7 @@ class Recorder {
     std::atomic<Frame> frames{0};
     Recorder(QString file, int track, Frame start, Frame cycle = 0);
     ~Recorder();
+    void captureGroup(const Project&, const Input*, int n);
     void capture(const Track&, const Input*, int n);
     void finish();
 };
