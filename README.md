@@ -2,18 +2,18 @@
 
 **A general-purpose digital audio workstation for Linux.** Record audio, arrange samples, write drum and keyboard parts in the piano roll, host software instruments and mix tracks through shared effects. Fretwork runs locally in C++20 and Qt 5.
 
-[Download the alpha](https://github.com/RiddhiRaj/Fretwork/releases/tag/v0.1.0-alpha.1) · [User guide](docs/guide.md) · [Audio interface setup](docs/hardware.md) · [Build from source](#build-from-source) · [License](#license)
+[Download alpha.4](https://github.com/RiddhiRaj/Fretwork/releases/tag/v0.1.0-alpha.4) · [User guide](docs/guide.md) · [Audio interface setup](docs/hardware.md) · [Build from source](#build-from-source) · [License](#license)
 
 ![Copper Sky in Fretwork, with a guitar input, rhythm guitar, bass, drums and keys above the insert controls](docs/session.png)
 
 ## Play your first session
 
-**[Build alpha.3 from source](#build-from-source)** for live MIDI, drum racks, sampling, warp editing, simultaneous recording, native VST windows, isolated plug-ins and crash recovery. It also includes the alpha.2 mixer. The alpha.1 download below predates both updates.
+**New in alpha.4** — test a VST editor before inserting a plug-in and use [compatible Windows VSTs on Linux](docs/guide.md#windows-plug-ins) with Wine and yabridge. This download also includes live MIDI, sampling, warp editing, simultaneous recording, mixer routing and autosave recovery.
 
-On **Ubuntu 24.04 x86-64**, download the [Debian package](https://github.com/RiddhiRaj/Fretwork/releases/download/v0.1.0-alpha.1/fretwork-0.1.0-alpha.1-ubuntu24.04-amd64.deb). From the download directory, run
+On **Ubuntu 24.04 x86-64**, download the [Debian package](https://github.com/RiddhiRaj/Fretwork/releases/download/v0.1.0-alpha.4/fretwork-0.1.0-alpha.4-ubuntu24.04-amd64.deb). From the download directory, run
 
 ```sh
-sudo apt install ./fretwork-0.1.0-alpha.1-ubuntu24.04-amd64.deb
+sudo apt install ./fretwork-0.1.0-alpha.4-ubuntu24.04-amd64.deb
 fretwork
 ```
 
@@ -24,7 +24,7 @@ Press **Space** to play *Copper Sky*. All five tracks are ready, including an em
 - **Try the editors without a microphone.** The demos under **File** include audio you can edit and replay.
 - **Save the song.** **Ctrl+S** saves a `.fret` project. Keep its `.fret.media/` folder beside it. **Ctrl+E** exports the arrangement or loop to 24-bit WAV or FLAC.
 
-The [release notes](docs/releases/v0.1.0-alpha.1.md) cover checksums and the unpackaged Linux build. On other distributions, build against your system libraries.
+The [release notes](docs/releases/v0.1.0-alpha.4.md) cover checksums and the unpackaged Linux build. On other distributions, build against your system libraries.
 
 ## Play and produce
 
@@ -64,17 +64,19 @@ The vocal editor includes **CREPE Tiny** for offline CPU pitch detection. An [op
 | Instruments and effects | Keys, bass, drums, sample pads, chromatic sampler, overdrive, tone stack, gate, compressor, tape delay and room |
 | Audio | SDL backends such as PipeWire, PulseAudio and ALSA, plus a JACK client |
 | Native Linux plug-ins | VST3, CLAP, LV2, LADSPA and optional legacy VST2 with [format-specific limits](docs/guide.md#plug-ins) |
-| Windows plug-ins on Linux | Experimental [Wine and yabridge integration](docs/guide.md#windows-plug-ins) for compatible Windows VST3 and VST2 plug-ins in the source build |
+| Windows plug-ins on Linux | Experimental [Wine and yabridge integration](docs/guide.md#windows-plug-ins) for compatible Windows VST3 and VST2 plug-ins |
 
 **Before a real session** check your [interface and timing](docs/hardware.md) and keep backups. The engine runs at 48 kHz with stereo output, one tempo, 4/4 and up to eight capture channels from one device or JACK graph. Edited audio stays in memory. Large imports and saves can pause the interface.
 
-Each external insert runs in a separate process. Use **Editor** on compatible native Linux VSTs under X11 or XWayland. Only scan and load trusted binaries. A stalled plug-in can still interrupt audio. [Recovery](docs/guide.md#recover-a-session) reopens the latest unfinished autosave with third-party inserts offline. See [all current limits](docs/guide.md#limits-in-01).
+Each external insert runs in a separate process. Use **Editor** on compatible Linux and bridged Windows VSTs under X11 or XWayland. Only scan and load trusted binaries. A stalled plug-in can still interrupt audio. [Recovery](docs/guide.md#recover-a-session) reopens the latest unfinished autosave with third-party inserts offline. See [all current limits](docs/guide.md#limits-in-01).
 
 ## Try plug-ins
 
 Press **Ctrl+P → Scan plug-ins** to find instruments and effects. Choose a VST and click **Test editor** to check processing and open its editor twice. Use **Insert** to keep it on the selected track. [See the plug-in browser](docs/vst-browser.png).
 
-On Ubuntu 24.04 x86-64, run `./tools/try-vsts --native` from a source checkout to download and check Linux builds of [DISTRHO plug-ins](https://github.com/DISTRHO/DPF-Plugins/tree/v1.7) and [Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb/releases/tag/3.2.10). With Wine installed, run `./tools/try-vsts` to include yabridge and the Windows Dragonfly plug-ins. These opt-in commands run third-party code and store the pack locally. See the [setup and troubleshooting guide](docs/guide.md#windows-plug-ins).
+If you already use yabridge, open **Ctrl+P → Windows plug-ins… → Scan wrappers**. The [plug-in guide](docs/guide.md#windows-plug-ins) explains how to use a separate Wine prefix and check compatibility.
+
+On Ubuntu 24.04 x86-64, run `./tools/try-vsts --native` from a source checkout to download and check Linux builds of [DISTRHO plug-ins](https://github.com/DISTRHO/DPF-Plugins/tree/v1.7) and [Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb/releases/tag/3.2.10). With Wine installed, run `./tools/try-vsts` to include yabridge and the Windows Dragonfly plug-ins. These opt-in commands run third-party code and store the pack locally.
 
 ## Build from source
 

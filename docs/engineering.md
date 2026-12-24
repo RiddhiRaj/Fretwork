@@ -121,9 +121,9 @@ On Ubuntu 24.04 amd64, use a clean Git checkout with the [build dependencies](..
 
 ```sh
 ./tools/package-linux
-cd build-release/v0.1.0-alpha.2
+cd build-release/v0.1.0-alpha.4
 sha256sum --check SHA256SUMS
-apt-get --simulate install ./fretwork-0.1.0-alpha.2-ubuntu24.04-amd64.deb
+apt-get --simulate install ./fretwork-0.1.0-alpha.4-ubuntu24.04-amd64.deb
 ```
 
 The script builds a fresh archive of HEAD, runs CTest, stages the installation, derives Debian dependencies from the app and plug-in worker and packages both binaries and corresponding source. It refuses to overwrite a previous output directory. Test the extracted executable with `--check-pitch` and `--render-demo` before tagging the same commit.

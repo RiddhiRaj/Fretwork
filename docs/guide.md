@@ -74,7 +74,7 @@ Select an audio clip and press **W**. Set a duration in seconds or beats. The to
 
 ## Route a mix
 
-Start with **File → Mixer routing demo** in alpha.2. Press **Space**, then open **Routing** on **Music bus**. The drums drive a compressor on the other instruments. Switch the compressor's sidechain to **Off** to compare it with compression driven by the group itself. Adjust the **Shared room** send and listen to the change in ambience.
+Start with **File → Mixer routing demo**. Press **Space**, then open **Routing** on **Music bus**. The drums drive a compressor on the other instruments. Switch the compressor's sidechain to **Off** to compare it with compression driven by the group itself. Adjust the **Shared room** send and listen to the change in ambience.
 
 ![The Music bus sends to Shared room after its fader and uses Studio kit as the compressor key](routing.png)
 
