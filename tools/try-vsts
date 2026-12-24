@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Fretwork's opt-in plug-in pack. Keep the libraries, prefix and reports local.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")/.."
+root=$PWD
+export FRETWORK_PLUGIN_HOME="${FRETWORK_PLUGIN_HOME:-$root/.fretwork-local/plugins}"
+pack=$FRETWORK_PLUGIN_HOME
+cache=$root/.fretwork-local/vst-downloads
+native=yes windows=yes setup=yes launch=yes gui=yes
+for arg in "$@"; do
+    case $arg in
+        --native) windows=no ;;
+        --windows) native=no ;;
+        --check-only) launch=no; setup=no ;;
+        --no-launch) launch=no ;;
+        --dsp-only) gui=no ;;
+        *) echo "Usage: tools/try-vsts [--native | --windows] [--no-launch | --check-only] [--dsp-only]" >&2; exit 2 ;;
+    esac
+done
+[[ $native == yes || $windows == yes ]] || { echo "Use --native or --windows, or omit both to try both." >&2; exit 2; }
+[[ "$pack" == /* && "$pack" != / && $(uname -m) == x86_64 ]] || { echo "This pack needs x86-64 Linux and an absolute storage path." >&2; exit 1; }
+mkdir -p "$pack"
+scratch=$(mktemp -d "$pack/.stage.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+if [[ ! -f build/CMakeCache.txt ]]; then
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+fi
+cmake --build build --target fretwork --parallel "${FRETWORK_JOBS:-4}"
+prepare_native() (
+    set -e
+    if [[ ! -d "$pack/native" ]]; then
+        ./tools/fetch-vst-pack native
+        for name in dragonfly-reverb-vst3_3.2.10-3build1 dragonfly-reverb-vst_3.2.10-3build1 dpf-plugins-vst3_1.7+ds-2build3 dpf-plugins-vst_1.7+ds-2build3 dpf-plugins-common_1.7+ds-2build3; do
+            dpkg-deb --extract "$cache/${name}_amd64.deb" "$scratch/native"
+        done
+        # ProM depends on system projectM visualization data and is not an audio effect.
+        find "$scratch/native/usr/lib" -depth \( -iname 'prom.so' -o -iname 'prom.vst3' -o -iname 'prom-vst*.so' \) -exec rm -rf -- {} +
+        mv -T "$scratch/native" "$pack/native"
+    else
+        echo "Using the installed Linux plug-ins in $pack/native"
+    fi
+)
+prepare_windows() (
+    set -e
+    ./tools/fetch-vst-pack windows
+    local data="$pack/bridge/.local/share" archive="$cache/dragonfly-reverb-3.2.10-win64.zip"
+    if [[ ! -e "$data/yabridge" && ! -L "$data/yabridge" ]]; then
+        mkdir -p "$data"
+        tar --no-same-owner -xzf "$cache/yabridge-5.1.1.tar.gz" -C "$scratch"
+        test -x "$scratch/yabridge/yabridgectl"
+        mv -T "$scratch/yabridge" "$data/yabridge"
+    fi
+    ./tools/fretwork-windows --init
+    local base="$pack/wine/drive_c/Program Files" entry name dest found=0
+    while IFS= read -r entry; do
+        name=${entry##*/}
+        case ${name,,} in
+            dragonfly*.vst3) dest="$base/Common Files/VST3/Dragonfly" ;;
+            dragonfly*.dll) dest="$base/VstPlugins/Dragonfly" ;;
+            *) continue ;;
+        esac
+        [[ "$name" != *\\* && "$name" != *".."* ]] || exit 1
+        mkdir -p "$dest"
+        if [[ ! -f "$dest/$name" ]]; then
+            unzip -p "$archive" "$entry" > "$scratch/module"
+            [[ $(head -c 2 "$scratch/module") == MZ ]] || exit 1
+            mv -T "$scratch/module" "$dest/$name"
+        fi
+        ((++found))
+    done < <(unzip -Z1 "$archive")
+    ((found > 0)) || { echo "No Windows VST modules in the Dragonfly archive." >&2; exit 1; }
+    ./tools/fretwork-windows --defaults
+)
+report=$pack/last-check.log
+exec 3>&1 4>&2
+exec > >(tee "$report") 2>&1
+errors=0
+if [[ $setup == yes ]]; then
+    # Run each installer independently, without suppressing errexit in a
+    # function used as an if-condition. One format can work without the other.
+    set +e
+    if [[ $native == yes ]]; then
+        prepare_native
+        if [[ $? != 0 ]]; then echo "Linux setup failed."; ((++errors)); fi
+    fi
+    if [[ $windows == yes ]]; then
+        prepare_windows
+        if [[ $? != 0 ]]; then echo "Windows setup failed. Check Wine and the download messages above."; ((++errors)); fi
+    fi
+    set -e
+fi
+mode=--check-vst-gui
+if [[ $gui == no || -z ${DISPLAY:-} ]]; then
+    mode=--check-vst
+    echo "DSP checks only. Run tools/try-vsts --check-only under X11 or XWayland to check editors."
+fi
+if [[ $mode == --check-vst-gui ]]; then
+    echo "Checking plug-ins. The GUI test opens and closes each editor twice."
+    echo "Keep each editor visible while Fretwork checks for painted content."
+fi
+checked=0
+check_modules() {
+    local base=$1 lib
+    [[ -d "$base" ]] || return 0
+    while IFS= read -r -d '' lib; do
+        # Test the known pack only. Other Windows plug-ins require an explicit selection.
+        case ${lib,,} in
+            *'/yabridge/'*) [[ ${lib##*/} == [Dd]ragonfly* ]] || continue ;;
+        esac
+        echo
+        echo "${lib#"$pack"/}"
+        ((++checked))
+        if ! timeout -k 3 135 ./build/fretwork "$mode" "$lib"; then
+            echo "Check incomplete for ${lib##*/}"
+            ((++errors))
+        fi
+    done < <(find "$base" \( -type f -o -type l \) -iname '*.so' -print0 | sort -z)
+}
+if [[ $native == yes ]]; then check_modules "$pack/native/usr/lib"; fi
+if [[ $windows == yes ]]; then
+    before=$checked
+    check_modules "$pack/bridge/.vst3/yabridge"
+    check_modules "$pack/bridge/.vst/yabridge"
+    if [[ $checked == "$before" && $setup == yes ]]; then
+        echo "No Windows Dragonfly wrappers found. Run tools/fretwork-windows --status."
+        ((++errors))
+    fi
+fi
+echo
+echo "Checked $checked modules. Setup or check failures: $errors"
+echo "Report saved to $report"
+((checked > 0)) || exit 1
+echo "Use Ctrl+P → Scan plug-ins, choose a plug-in and click Editor on the insert."
+if [[ $launch == yes && ( -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ) ]]; then
+    session=--blank
+    if [[ $native == yes && -f "$pack/Plugin Test.fret" ]]; then
+        session="$pack/Plugin Test.fret"
+    fi
+    ./build/fretwork "$session" >&3 2>&4
+fi
+((errors == 0))

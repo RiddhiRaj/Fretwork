@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Manage a Fretwork-only yabridge catalog. Never prune or edit global wrappers.
+set -euo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+if [[ -z ${FRETWORK_PLUGIN_HOME:-} ]]; then
+    if [[ -x "$here/../tools/fetch-vst-pack" ]]; then
+        FRETWORK_PLUGIN_HOME=$(cd "$here/.." && pwd -P)/.fretwork-local/plugins
+    else
+        FRETWORK_PLUGIN_HOME=${XDG_DATA_HOME:-$HOME/.local/share}/fretwork/plugins
+    fi
+fi
+root=$FRETWORK_PLUGIN_HOME
+[[ "$root" == /* && "$root" != / ]] || { echo "Choose an absolute plug-in folder." >&2; exit 1; }
+catalog=$root/bridge
+data=$catalog/.local/share
+prefix=$root/wine
+loader=${WINELOADER:-wine}
+ctl=$data/yabridge/yabridgectl
+if [[ ! -x "$ctl" ]]; then
+    if [[ -x "${XDG_DATA_HOME:-$HOME/.local/share}/yabridge/yabridgectl" ]]; then
+        ctl="${XDG_DATA_HOME:-$HOME/.local/share}/yabridge/yabridgectl"
+    elif command -v yabridgectl >/dev/null; then
+        ctl=$(command -v yabridgectl)
+    else
+        echo "yabridgectl unavailable. Run tools/try-vsts in a Fretwork checkout or install yabridge." >&2
+        exit 1
+    fi
+fi
+command -v "$loader" >/dev/null || { echo "Wine unavailable. Check WINELOADER or install Wine." >&2; exit 1; }
+mkdir -p "$data" "$catalog/.config" "$catalog/.cache"
+# A user-installed standalone yabridge should also be visible to the
+# private catalog. Distribution installs use the system library paths.
+if [[ "$ctl" != "$data/yabridge/yabridgectl" && -f "$(dirname "$ctl")/libyabridge-vst3.so" && ! -e "$data/yabridge" && ! -L "$data/yabridge" ]]; then
+    ln -s -- "$(dirname "$ctl")" "$data/yabridge"
+fi
+run_catalog() {
+    env HOME="$catalog" XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$catalog/.config" XDG_CACHE_HOME="$catalog/.cache" \
+        WINEPREFIX="$prefix" PATH="$(dirname "$ctl"):$PATH" "$ctl" "$@"
+}
+add_folder() {
+    local dir
+    dir=$(realpath -e -- "$1")
+    [[ -d "$dir" && "$dir" != / && "$dir" != "$HOME" && "$dir" != "$catalog"* ]] || { echo "Choose a Windows plug-in directory." >&2; exit 1; }
+    if ! run_catalog list | grep -Fx -- "$dir" >/dev/null; then
+        run_catalog add "$dir"
+    fi
+}
+init_prefix() {
+    if [[ ! -f "$prefix/system.reg" ]]; then
+        echo "Preparing a separate Wine prefix at $prefix"
+        WINEPREFIX="$prefix" WINEDEBUG=-all "$loader" wineboot.exe -i
+        [[ -f "$prefix/system.reg" ]] || { echo "Wine did not initialize the prefix." >&2; exit 1; }
+    fi
+}
+case ${1:---status} in
+    --status)
+        echo "Private Windows prefix   $prefix"
+        "$loader" --version
+        run_catalog status ;;
+    --sync)
+        init_prefix
+        run_catalog sync ;;
+    --add)
+        [[ $# == 2 ]] || { echo "Specify a plug-in directory." >&2; exit 2; }
+        init_prefix
+        add_folder "$2"
+        run_catalog sync ;;
+    --defaults)
+        init_prefix
+        for base in "$prefix/drive_c/Program Files" "$prefix/drive_c/Program Files (x86)"; do
+            for entry in 'Common Files/VST3' VstPlugins VSTPlugins Steinberg/VstPlugins Steinberg/VSTPlugins 'Common Files/CLAP'; do
+                if [[ -d "$base/$entry" ]]; then add_folder "$base/$entry"; fi
+            done
+        done
+        run_catalog sync ;;
+    --init) init_prefix ;;
+    *)
+        echo "Usage: fretwork-windows [--status | --init | --sync | --add FOLDER | --defaults]" >&2
+        exit 2 ;;
+esac

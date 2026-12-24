@@ -10,6 +10,7 @@ using namespace Steinberg::Vst;
 #ifdef TEST_HOST
 #include "vst_view.h"
 #include <cstdlib>
+#include <pluginterfaces/vst/ivsthostapplication.h>
 #include <unistd.h>
 struct TestView final : IPlugView {
     unsigned refs = 1;
@@ -88,7 +89,43 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
             delete this;
         return result;
     }
-    tresult initialize(FUnknown* ctx) override { return ctx ? kResultOk : kResultFalse; }
+    tresult initialize(FUnknown* ctx) override {
+#ifdef TEST_HOST
+        IHostApplication* host = nullptr;
+        if (!ctx ||
+            ctx->queryInterface(IHostApplication_iid, reinterpret_cast<void**>(&host)) != kResultOk)
+            return kResultFalse;
+        IMessage* message = nullptr;
+        TUID iid;
+        std::memcpy(iid, IMessage_iid, 16);
+        auto ok = host->createInstance(iid, iid, reinterpret_cast<void**>(&message));
+        host->release();
+        if (ok != kResultOk || !message)
+            return kResultFalse;
+        message->setMessageID("edit");
+        auto a = message->getAttributes();
+        a->addRef();
+        a->setInt("param", 50);
+        a->setFloat("value", .25);
+        a->setString("text", u"test");
+        a->setBinary("data", "abc", 3);
+        message->release();
+        int64 id = 0;
+        double value = 0;
+        TChar text[3]{};
+        uint32 size = 0;
+        const void* bytes = nullptr;
+        bool passed = a->getInt("param", id) == kResultOk && id == 50 &&
+                      a->getFloat("value", value) == kResultOk && value == .25 &&
+                      a->getString("text", text, sizeof(text)) == kResultOk && text[1] == 'e' &&
+                      text[2] == 0 && a->getBinary("data", bytes, size) == kResultOk && size == 3 &&
+                      !std::memcmp(bytes, "abc", 3);
+        a->release();
+        if (!passed)
+            return kResultFalse;
+#endif
+        return ctx ? kResultOk : kResultFalse;
+    }
     tresult terminate() override { return kResultOk; }
     tresult getControllerClassId(TUID) override { return kResultFalse; }
     tresult setIoMode(IoMode) override { return kResultOk; }
@@ -162,6 +199,13 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
     }
     uint32 getTailSamples() override { return 0; }
     tresult process(ProcessData& d) override {
+#ifdef TEST_HOST
+        int32 index = 0;
+        auto* queue =
+            d.outputParameterChanges ? d.outputParameterChanges->addParameterData(53, index) : nullptr;
+        if (!queue || queue->addPoint(0, .33, index) != kResultOk)
+            std::abort();
+#endif
         if (!ready || !d.processContext || d.numInputs != FixtureDelay::buses || d.numOutputs != 1)
             return kResultFalse;
         if (auto* changes = d.inputParameterChanges; changes && changes->getParameterCount()) {

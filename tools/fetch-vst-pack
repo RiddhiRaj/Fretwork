@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Fetch files only. No install scripts, administrator privileges or plug-in code.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")/.."
+mkdir -p .fretwork-local/vst-downloads
+cd .fretwork-local/vst-downloads
+scratch=$(mktemp -d .fetch.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+mode=${1:-all}
+case $mode in native|windows|all) ;; *) echo "Usage: $0 [native|windows|all]" >&2; exit 2;; esac
+fetch() {
+    local name=$1 url=$2 hash=$3
+    if [[ -f "$name" ]] && [[ -n "$hash" ]] && echo "$hash  $name" | sha256sum --check --status; then
+        echo "Verified $name"
+        return
+    fi
+    echo "Downloading $name"
+    curl --proto '=https' --proto-redir '=https' -fLsS --retry 2 --connect-timeout 10 --max-time 180 -o "$scratch/$name" "$url"
+    if [[ -n "$hash" ]]; then
+        echo "$hash  $scratch/$name" | sha256sum --check
+    fi
+    mv -T -- "$scratch/$name" "$name"
+}
+if [[ $mode != windows ]]; then
+    # Ubuntu 24.04 amd64 packages, verified against the signed Noble package index.
+    while read -r file hash; do
+        fetch "${file##*/}" "https://archive.ubuntu.com/ubuntu/pool/universe/d/$file" "$hash"
+    done <<'PACKAGES'
+dragonfly-reverb/dragonfly-reverb-vst3_3.2.10-3build1_amd64.deb f6098e33b5a6d79f65f6eb21856f052396a081356dc9b38f7747453d8bb78eb7
+dragonfly-reverb/dragonfly-reverb-vst_3.2.10-3build1_amd64.deb c562dceae4d5ccd856c0d137ea9be6a8caf9baaaa293ac7279743603e8104fe2
+dpf-plugins/dpf-plugins-vst3_1.7+ds-2build3_amd64.deb 2a0603af5e30eb453be710bd815466741e5c7a00cffc2b56ba41044529658ffb
+dpf-plugins/dpf-plugins-vst_1.7+ds-2build3_amd64.deb 4c21abacd3bacae0b13ded064d8e044c8d3868b7c5b3f19c258f4851e49eb13e
+dpf-plugins/dpf-plugins-common_1.7+ds-2build3_amd64.deb 402c0015b6c56dc49dfdb2a954e69308646915fc9963173ed53f2b4b05655eff
+PACKAGES
+fi
+if [[ $mode != native ]]; then
+    # These older GitHub releases may not ship a digest. Use the upstream
+    # release URLs over HTTPS and keep a local checksum for repeat runs.
+    release() {
+        local repo=$1 tag=$2 name=$3 hash=''
+        if [[ -f "$name.sha256" ]]; then
+            hash=$(cut -c1-64 < "$name.sha256")
+            [[ $hash =~ ^[0-9a-f]{64}$ ]] || exit 1
+        fi
+        fetch "$name" "https://github.com/$repo/releases/download/$tag/$name" "$hash"
+        case $name in
+            *.tar.gz) tar -tzf "$name" > /dev/null ;;
+            *.zip) unzip -tq "$name" ;;
+        esac
+        sha256sum "$name" > "$scratch/$name.sha256"
+        mv -T -- "$scratch/$name.sha256" "$name.sha256"
+    }
+    release robbert-vdh/yabridge 5.1.1 yabridge-5.1.1.tar.gz
+    release michaelwillis/dragonfly-reverb 3.2.10 dragonfly-reverb-3.2.10-win64.zip
+fi
+echo "Downloads ready in $PWD"

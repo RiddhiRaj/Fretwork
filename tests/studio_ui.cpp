@@ -113,6 +113,20 @@ struct WindowTest {
             CHECK(visited);
         };
         drive(
+            "pluginPicker", [&] { w.insert(); },
+            [&](QDialog& picker) {
+                auto windows = picker.findChild<QPushButton*>("windowsPlugins");
+                CHECK(windows);
+                drive(
+                    "windowsSetup", [&] { windows->click(); },
+                    [](QDialog& bridge) {
+                        CHECK(bridge.findChild<QPushButton*>("scanWrappers"));
+                        bridge.reject();
+                    });
+                picker.reject();
+            });
+        CHECK(w.p.tracks[0].rack.empty());
+        drive(
             "warpDialog", [&] { w.warpClip(); },
             [](QDialog& d) {
                 auto canvas = d.findChild<QWidget*>("warpCanvas");

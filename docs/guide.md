@@ -217,7 +217,8 @@ Choose **Add effect → Scan plug-ins** or **Choose file**. Each scan runs in a 
 | --- | --- |
 | Linux VST3 | Mono or stereo main audio, one auxiliary input in bus 2, float32 processing, note events, parameter changes, component state and reported latency |
 | Linux CLAP | One main bus per direction, one auxiliary input in port 2, parameter and note events, optional state and latency extensions |
-| Linux VST2 | Optional VeSTige adapter for `VSTPluginMain`, replacing processors and initial delay |
+| Linux VST2 | Optional VeSTige adapter for `VSTPluginMain` and older Linux `main` entry points, replacing processors and initial delay |
+| Windows VST3 and VST2 | Experimental [Wine and yabridge support](#windows-plug-ins) through the corresponding Linux adapters |
 | LV2 | Lilv discovery, basic audio and control ports without required host features, designated latency port |
 | LADSPA | Audio and control ports, generic controls and a latency output named `latency` |
 
@@ -229,9 +230,50 @@ On **Effects**, click **Editor** on a compatible Linux VST3 or VST2 insert to op
 
 If a worker crashes or stops responding, the insert drops out of the playback path. A timeout can cause an audible glitch. Click **Restart** on that insert to retry with the saved state and current exposed values. If the problem persists, bypass or remove it before export. A failure during export aborts the temporary mix.
 
+### Check a plug-in
+
+Select a trusted VST in **Ctrl+P → Scan plug-ins** and click **Test editor** before inserting it. Keep its window visible. Fretwork checks processing in a temporary worker. When a plug-in reports a compatible view, it opens the window twice and looks for visible content. Check mouse input, scaling and sound yourself. A successful check cannot predict performance under load.
+
+From the source folder you can also check one VST without opening a session. Replace the example path with a trusted module or VST3 bundle.
+
+```sh
+./run --check-vst "/path/to/Effect.vst3"
+./run --check-vst-gui "/path/to/Effect.vst3"
+```
+
+### Windows plug-ins
+
+Fretwork runs on Linux. [yabridge](https://github.com/robbert-vdh/yabridge) creates a Linux module for each compatible Windows plug-in. Wine runs the Windows code. Vendor installers, copy protection, GPU rendering and some editors can be incompatible. Use X11 or XWayland and check [upstream Wine compatibility](https://github.com/robbert-vdh/yabridge#common-issues) before changing Wine versions. Wine programs can access your files.
+
+**Try the example pack.** From a source checkout on Ubuntu 24.04 x86-64, use the normal build dependencies plus Bash, curl, tar, unzip, dpkg and coreutils. For Windows examples you also need a working Wine installation. The following command downloads and runs third-party plug-ins, then starts Fretwork. No administrator privileges are needed.
+
+```sh
+./tools/try-vsts
+```
+
+The pack includes Linux DISTRHO and Dragonfly plug-ins, [yabridge 5.1.1](https://github.com/robbert-vdh/yabridge/releases/tag/5.1.1) and [Windows Dragonfly Reverb 3.2.10](https://github.com/michaelwillis/dragonfly-reverb/releases/tag/3.2.10). Ubuntu packages have pinned SHA-256 checksums. The two GitHub archives use HTTPS on first download and locally recorded checksums on subsequent runs. Downloads stay in `.fretwork-local/vst-downloads`. The result of the latest check is in `.fretwork-local/plugins/last-check.log`.
+
+- Use `--native` for Linux alone or `--windows` for Windows alone. VST2 needs the default legacy adapter.
+- Use `--check-only` to check existing examples without downloads or launching the DAW. Use `--no-launch` to include setup and skip the DAW.
+- Use `--dsp-only` to skip opening windows. This is automatic when `DISPLAY` is unset.
+
+**Use your own Windows plug-ins.** If you already use yabridge, press **Ctrl+P → Windows plug-ins… → Scan wrappers**. Fretwork checks the usual `~/.vst3/yabridge` and `~/.vst/yabridge` folders as well as its own catalog. Select a **Windows** entry, click **Test editor** and then **Insert**. Use **Effects → Editor** to reopen the interface.
+
+1. To register a folder in an existing Wine installation, choose **Add folder and sync…** and select just the vendor's VST folder inside its prefix. Include only trusted plug-ins.
+2. For a new installation, use the private Wine prefix shown in **Windows plug-ins…**. From a standard source checkout with Wine and yabridge installed, initialize the prefix and run your trusted installer as follows.
+
+   ```sh
+   ./tools/fretwork-windows --init
+   WINEPREFIX="$PWD/.fretwork-local/plugins/wine" wine "/path/to/Installer.exe"
+   ```
+
+3. Click **Sync defaults** to register standard locations in that prefix. Use **Resync** after updates or **Status** to inspect the bridge. **Choose file** can resolve a Windows DLL or VST3 to its existing wrapper when the original file matches. Keep the wrapper, original module and prefix in place for saved projects.
+
+The local catalog and prefix live under `.fretwork-local/plugins` for a checkout built in `build/`. Installed builds use `$XDG_DATA_HOME/fretwork/plugins` (normally `~/.local/share/fretwork/plugins`). To share an installation, set `FRETWORK_PLUGIN_HOME` to the same absolute directory for the setup tools and Fretwork. Adjust the installer prefix accordingly. The command-line equivalents of the dialog actions are `fretwork-windows --status`, `--add "/path/to/VSTs"`, `--defaults` and `--sync`.
+
 ## Limits in 0.1
 
 - A fixed 48 kHz stereo engine, 4/4, one tempo, up to 96 tracks, and up to eight input channels from the selected device or JACK graph.
 - The session timeline spans up to 12 hours. Edited media is memory resident. Each source is limited to 115.2 million frames before and after resampling, about 40 minutes at 48 kHz. An hour of stereo float audio across clips uses about 1.38 GB of memory before overhead. Large imports and saves can pause the UI.
-- No Windows DLL loader, native macOS plug-ins, raw MIDI controller recording, MIDI output to hardware or automatic audio warping on tempo changes. The supported plug-in layouts cover a subset of each API.
+- Windows plug-ins require compatible Wine and yabridge versions. Native macOS plug-ins, raw MIDI controller recording, MIDI output to hardware and automatic audio warping on tempo changes are unsupported. The supported plug-in layouts cover a subset of each API.
 - Real USB hardware and third-party commercial plug-ins still need validation. The automated tests use controlled audio input and small compiled plug-in fixtures.

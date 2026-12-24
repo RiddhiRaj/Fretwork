@@ -1,5 +1,6 @@
 #include "plugins.h"
 #include "vst_frame.h"
+#include "vst_messages.h"
 #include <map>
 #include <pluginterfaces/base/ibstream.h>
 #include <pluginterfaces/vst/ivstaudioprocessor.h>
@@ -82,9 +83,8 @@ struct Host : Borrowed<IHostApplication, IHostApplication_iid> {
         std::copy_n(u"Fretwork", 9, dest);
         return kResultOk;
     }
-    tresult createInstance(TUID, TUID, void** out) override {
-        *out = nullptr;
-        return kNoInterface;
+    tresult createInstance(TUID cid, TUID iid, void** out) override {
+        return vst::createInstance(cid, iid, out);
     }
 };
 struct Handler : Borrowed<IComponentHandler, IComponentHandler_iid> {
@@ -107,16 +107,27 @@ struct Handler : Borrowed<IComponentHandler, IComponentHandler_iid> {
 struct Queue final : Borrowed<IParamValueQueue, IParamValueQueue_iid> {
     ParamID id = 0;
     ParamValue value = 0;
+    int32 offset = 0;
+    bool valid = true;
     ParamID getParameterId() override { return id; }
-    int32 getPointCount() override { return 1; }
+    int32 getPointCount() override { return valid ? 1 : 0; }
     tresult getPoint(int32 i, int32& at, ParamValue& v) override {
-        if (i)
+        if (i || !valid)
             return kInvalidArgument;
-        at = 0;
+        at = offset;
         v = value;
         return kResultOk;
     }
-    tresult addPoint(int32, ParamValue, int32&) override { return kNotImplemented; }
+    // Only the last output value per block is needed by the controller.
+    tresult addPoint(int32 at, ParamValue v, int32& index) override {
+        if (!std::isfinite(v) || at < 0)
+            return kInvalidArgument;
+        index = 0;
+        offset = at;
+        value = v;
+        valid = true;
+        return kResultOk;
+    }
 };
 struct Changes : Borrowed<IParameterChanges, IParameterChanges_iid> {
     std::vector<Queue> queues;
@@ -125,7 +136,17 @@ struct Changes : Borrowed<IParameterChanges, IParameterChanges_iid> {
     IParamValueQueue* getParameterData(int32 i) override {
         return i >= 0 && i < count ? &queues[i] : nullptr;
     }
-    IParamValueQueue* addParameterData(const ParamID&, int32&) override { return nullptr; }
+    IParamValueQueue* addParameterData(const ParamID& id, int32& index) override {
+        for (index = 0; index < count; ++index)
+            if (queues[index].id == id)
+                return &queues[index];
+        if (count >= int(queues.size()))
+            return nullptr;
+        auto& q = queues[count++];
+        q.id = id;
+        q.valid = false;
+        return &q;
+    }
 };
 struct Events : Borrowed<IEventList, IEventList_iid> {
     const Keys* keys = nullptr;
@@ -192,6 +213,14 @@ struct Vst final : Plugin {
             for (size_t i = 0; i < ids.size(); ++i)
                 controller->setParamNormalized(ids[i], values[i]);
     }
+    bool supportsEditor() override {
+        auto* view = controller ? controller->createView("editor") : nullptr;
+        if (!view)
+            return false;
+        bool ok = view->isPlatformTypeSupported("X11EmbedWindowID") == kResultOk;
+        view->release();
+        return ok;
+    }
     bool attachEditor(uintptr_t parent) override {
         return controller && frame.attach(controller->createView("editor"), parent);
     }
@@ -201,9 +230,20 @@ struct Vst final : Plugin {
     IEditController* controller = nullptr;
     bool separate = false, initialized = false, active = false, started = false;
     Ports ports;
-    Changes changes;
+    Changes changes, outputs;
+    struct Update {
+        ParamID id;
+        ParamValue value;
+    };
+    Ring<Update, 4096> updates;
+    void idle() override {
+        Update next;
+        for (int n = 0; n < 4096 && updates.pop(next); ++n)
+            if (controller && std::binary_search(controllerIds.begin(), controllerIds.end(), next.id))
+                controller->setParamNormalized(next.id, next.value);
+    }
     Events events;
-    std::vector<ParamID> ids;
+    std::vector<ParamID> ids, controllerIds;
     std::vector<float> last;
     IConnectionPoint *fromComponent = nullptr, *fromController = nullptr;
     QByteArray state() override {
@@ -272,8 +312,10 @@ struct Vst final : Plugin {
             int count = std::min(controller->getParameterCount(), 65536);
             for (int i = 0; i < count; ++i) {
                 ParameterInfo info{};
-                if (controller->getParameterInfo(i, info) != kResultOk ||
-                    (info.flags & ParameterInfo::kIsReadOnly))
+                if (controller->getParameterInfo(i, info) != kResultOk)
+                    continue;
+                controllerIds.push_back(info.id);
+                if (info.flags & (ParameterInfo::kIsReadOnly | ParameterInfo::kIsHidden))
                     continue;
                 info.title[127] = 0;
                 ids.push_back(info.id);
@@ -281,7 +323,9 @@ struct Vst final : Plugin {
                                   float(controller->getParamNormalized(info.id))});
             }
             last.assign(ids.size(), -1);
+            std::sort(controllerIds.begin(), controllerIds.end());
             changes.queues.resize(ids.size());
+            outputs.queues.resize(std::clamp(count, 64, 4096));
         }
         auto channels = [&](BusDirection dir) {
             auto count = component->getBusCount(kAudio, dir);
@@ -368,6 +412,8 @@ struct Vst final : Plugin {
             auto& q = changes.queues[changes.count++];
             q.id = ids[i];
             q.value = last[i] = v[i];
+            if (separate)
+                updates.push({q.id, q.value});
         }
         events.keys = &ctx.keys;
         ProcessContext time{};
@@ -399,9 +445,18 @@ struct Vst final : Plugin {
         data.outputs = &out;
         data.inputEvents = &events;
         data.inputParameterChanges = &changes;
+        outputs.count = 0;
+        data.outputParameterChanges = &outputs;
         data.processContext = &time;
-        if (processor->process(data) == kResultOk)
+        if (processor->process(data) == kResultOk) {
             ports.finish(l, r, n);
+            for (int i = 0; i < outputs.count; ++i) {
+                auto& q = outputs.queues[i];
+                if (q.valid)
+                    updates.push({q.id, q.value});
+            }
+        } else
+            failed = true;
     }
 };
 } // namespace

@@ -120,6 +120,10 @@ struct Param {
     QString name;
     float initial;
 };
+struct EditorStatus {
+    int width = 0, height = 0;
+    bool painted = false;
+};
 struct Plugin {
     QString name;
     std::vector<Param> params;
@@ -135,6 +139,8 @@ struct Plugin {
     virtual void detachEditor() {}
     bool failureReported = false;
     virtual bool showEditor(std::span<const float>) { return false; }
+    virtual bool supportsEditor() { return false; }
+    virtual EditorStatus editorStatus() { return {}; }
     virtual void closeEditor() {}
     virtual void editorValues(std::span<const float>) {}
     virtual bool collectEdits(std::vector<float>&) { return false; }

@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "plugin_paths.h"
 #include <QCoreApplication>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -6,6 +7,7 @@
 #include <sys/prctl.h>
 
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -52,6 +54,43 @@ struct Editor {
                 Atom(event.xclient.data.l[0]) == closeMessage)
                 close();
         }
+    }
+    // Only the explicit GUI diagnostic requests this. Inspect a mapped
+    // child of the editor, without retaining or exporting any pixels.
+    EditorStatus status() {
+        if (!window || !attached)
+            return {};
+        Window root, parent, *children = nullptr;
+        unsigned size = 0;
+        if (!XQueryTree(display, window, &root, &parent, &children, &size))
+            return {};
+        EditorStatus result;
+        for (unsigned i = 0; i < size; ++i) {
+            XWindowAttributes info{};
+            if (!XGetWindowAttributes(display, children[i], &info) || info.map_state != IsViewable ||
+                info.c_class != InputOutput || info.width < 32 || info.height < 32 ||
+                info.width > 8192 || info.height > 8192)
+                continue;
+            result = {info.width, info.height, false};
+            int w = std::min(info.width, 640), h = std::min(info.height, 480);
+            auto img = XGetImage(display, children[i], (info.width - w) / 2, (info.height - h) / 2, w,
+                                 h, AllPlanes, ZPixmap);
+            if (img) {
+                auto first = XGetPixel(img, 0, 0);
+                for (int y = 0; y < h && !result.painted; y += 6)
+                    for (int x = 0; x < w; x += 6)
+                        if (XGetPixel(img, x, y) != first) {
+                            result.painted = true;
+                            break;
+                        }
+                XDestroyImage(img);
+            }
+            if (result.painted)
+                break;
+        }
+        if (children)
+            XFree(children);
+        return result;
     }
     bool open() {
         if (window) {
@@ -105,6 +144,10 @@ void audioLoop(int fd, int out, BridgePage& page, Plugin& plug) {
             if (page.keyed)
                 ctx.sidechain = {page.key, size_t(page.frames)};
             plug.process(page.l, page.r, page.frames, {page.values, plug.params.size()}, ctx);
+            if (plug.failed) {
+                reply(out, false);
+                return;
+            }
             page.latency = plug.latency.load();
             if (plug.restartRequested.exchange(false))
                 page.restart = true;
@@ -118,6 +161,7 @@ void audioLoop(int fd, int out, BridgePage& page, Plugin& plug) {
 int main(int argc, char** argv) {
     if (argc != 6)
         return 2;
+    XInitThreads();
     int memory = atoi(argv[1]), audio = atoi(argv[2]), control = atoi(argv[3]);
     int audioOut = atoi(argv[4]), controlOut = atoi(argv[5]);
     const auto parent = getppid();
@@ -142,6 +186,7 @@ int main(int argc, char** argv) {
         in >> d.format >> d.path >> d.id >> d.name >> state;
         if (in.status() != QDataStream::Ok || d.native())
             fail("Invalid plug-in request");
+        preparePluginEnvironment(d.path);
         auto slot = loadLocal(d, state);
         auto& plug = *slot.unit;
         if (plug.params.size() > BridgePage::maxParams)
@@ -175,6 +220,14 @@ int main(int argc, char** argv) {
                 if (cmd == 'E') {
                     plug.editorValues({page.values, plug.params.size()});
                     success = editor.open();
+                } else if (cmd == 'V')
+                    success = plug.supportsEditor();
+                else if (cmd == 'G') {
+                    auto status = editor.status();
+                    QByteArray data;
+                    QDataStream stream(&data, QIODevice::WriteOnly);
+                    stream << status.width << status.height << status.painted;
+                    page.put(data);
                 } else if (cmd == 'C')
                     editor.close();
                 else if (cmd == 'S')

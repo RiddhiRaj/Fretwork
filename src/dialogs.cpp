@@ -1,3 +1,4 @@
+#include "plugin_paths.h"
 #include "window.h"
 #include <QtWidgets>
 namespace fw {
@@ -180,6 +181,7 @@ void Window::insert() {
         return;
     QDialog dialog(this);
     dialog.setWindowTitle("Insert on " + track().name);
+    dialog.setObjectName("pluginPicker");
     dialog.resize(565, 450);
     auto box = new QVBoxLayout(&dialog);
     box->setSpacing(10);
@@ -191,20 +193,60 @@ void Window::insert() {
     auto row = new QHBoxLayout;
     box->addLayout(row);
     auto scan = new QPushButton("Scan plug-ins"), choose = new QPushButton("Choose file…");
+    auto windows = new QPushButton("Windows plug-ins…");
+    auto test = new QPushButton("Test editor");
+    test->setObjectName("testEditor");
+    test->setEnabled(false);
+    test->setToolTip("Run a temporary copy of a trusted VST and check its X11 window twice.");
+    windows->setObjectName("windowsPlugins");
     row->addWidget(scan);
+    row->addWidget(windows);
     row->addWidget(choose);
+    row->addWidget(test);
     auto note = new QLabel(
         "Only scan and load plug-ins you trust. Each external insert runs in a separate process.");
     note->setWordWrap(true);
+    note->setTextFormat(Qt::PlainText);
     box->addWidget(note);
     std::vector<Descriptor> units = builtins();
     static std::vector<Descriptor> known;
+    connect(list, &QListWidget::currentRowChanged, &dialog, [&](int index) {
+        test->setEnabled(index >= 0 && index < int(units.size()) &&
+                         (units[index].format == "VST3" || units[index].format == "VST2"));
+    });
+    connect(test, &QPushButton::clicked, &dialog, [&] {
+        int index = list->currentRow();
+        if (index < 0 || index >= int(units.size()))
+            return;
+        const auto file = units[index].path;
+        QProgressDialog wait("Checking the plug-in. Keep its editor visible…", "Cancel", 0, 0, &dialog);
+        wait.setWindowModality(Qt::WindowModal);
+        wait.setMinimumDuration(0);
+        QProcess check;
+        check.setProcessChannelMode(QProcess::MergedChannels);
+        check.start(QCoreApplication::applicationFilePath(), {"--check-vst-gui", file});
+        QElapsedTimer watch;
+        watch.start();
+        while (!check.waitForFinished(40) && check.state() != QProcess::NotRunning) {
+            QApplication::processEvents();
+            if (wait.wasCanceled() || watch.elapsed() > 135000) {
+                check.kill();
+                check.waitForFinished(500);
+                note->setText("Editor test cancelled or timed out.");
+                return;
+            }
+        }
+        auto report = QString::fromLocal8Bit(check.readAll()).trimmed();
+        note->setToolTip(report.right(2000));
+        note->setText(report.isEmpty() ? "Editor test could not start." : report.right(360));
+    });
     auto populate = [&] {
         units = builtins();
         units.insert(units.end(), known.begin(), known.end());
         list->clear();
         for (auto& item : units) {
-            auto widget = new QListWidgetItem(item.name + "     ·     " + item.format, list);
+            auto platform = windowsWrapper(item.path) ? "Windows  /  " : "";
+            auto widget = new QListWidgetItem(item.name + "     ·     " + platform + item.format, list);
             widget->setToolTip(item.path.isEmpty() ? item.id : item.path);
             widget->setHidden(!widget->text().contains(query->text(), Qt::CaseInsensitive));
         }
@@ -217,10 +259,17 @@ void Window::insert() {
     populate();
     connect(query, &QLineEdit::textChanged, &dialog, populate);
     auto probe = [&](QStringList files) {
+        if (files.isEmpty()) {
+            note->setText("No Linux wrappers found. Add a directory containing Windows plug-ins and "
+                          "sync it with yabridge.");
+            return;
+        }
         QProgressDialog progress("Scanning plug-ins…", "Cancel", 0, files.size(), &dialog);
         progress.setWindowModality(Qt::WindowModal);
         progress.setMinimumDuration(100);
         int i = 0, failed = 0;
+        QStringList problems;
+        int selected = -1;
         for (auto& file : files) {
             progress.setLabelText("Scanning " + QFileInfo(file).fileName());
             progress.setValue(i++);
@@ -232,7 +281,7 @@ void Window::insert() {
             watch.start();
             while (!child.waitForFinished(40) && child.state() != QProcess::NotRunning) {
                 QApplication::processEvents();
-                if (progress.wasCanceled() || watch.elapsed() > 8000) {
+                if (progress.wasCanceled() || watch.elapsed() > (windowsWrapper(file) ? 45000 : 8000)) {
                     child.kill();
                     child.waitForFinished(500);
                     break;
@@ -240,29 +289,45 @@ void Window::insert() {
             }
             auto result = child.readAllStandardOutput();
             auto tag = result.lastIndexOf("FRETWORK:");
-            if (child.exitStatus() != QProcess::NormalExit || child.exitCode() || tag < 0) {
+            auto rows = tag >= 0
+                            ? QJsonDocument::fromJson(result.mid(tag + 9).split('\n').first()).array()
+                            : QJsonArray{};
+            if (child.exitStatus() != QProcess::NormalExit || child.exitCode() || tag < 0 ||
+                (rows.empty() && file != "@lv2")) {
+                auto why = QString::fromLocal8Bit(child.readAllStandardError().right(600)).trimmed();
+                if (problems.size() < 10)
+                    problems << QFileInfo(file).fileName() + "  " +
+                                    (why.isEmpty() ? "Probe failed or no supported entry" : why);
                 ++failed;
                 continue;
             }
-            for (auto v : QJsonDocument::fromJson(result.mid(tag + 9)).array()) {
+            for (auto v : rows) {
                 auto a = v.toArray();
                 if (a.size() != 4)
                     continue;
                 Descriptor d{a[0].toString(), a[1].toString(), a[2].toString(), a[3].toString()};
-                if (std::none_of(known.begin(), known.end(), [&](auto& q) {
-                        return d.format == q.format && d.id == q.id && d.path == q.path;
-                    }))
+                auto it = std::find_if(known.begin(), known.end(), [&](auto& q) {
+                    return d.format == q.format && d.id == q.id && d.path == q.path;
+                });
+                if (selected < 0)
+                    selected = int(builtins().size() + std::distance(known.begin(), it));
+                if (it == known.end())
                     known.push_back(d);
+                else
+                    *it = d;
             }
         }
         query->clear();
         populate();
-        if (files.size() == 1 && list->count() > int(builtins().size()))
-            list->setCurrentRow(list->count() - 1);
-        note->setText(
-            QString("%1 external entries found   ·   %2 failed probes. Load only trusted code.")
-                .arg(known.size())
-                .arg(failed));
+        if (selected >= 0)
+            list->setCurrentRow(selected);
+        note->setToolTip(problems.join("\n"));
+        note->setText(files.size() == 1 && !problems.empty()
+                          ? problems.first().left(240)
+                          : QString("%1 external entries   ·   %2 failed probes%3")
+                                .arg(known.size())
+                                .arg(failed)
+                                .arg(failed ? "   ·   Hover here for details." : ""));
     };
     connect(scan, &QPushButton::clicked, &dialog, [&] {
         auto files = pluginFiles();
@@ -270,10 +335,101 @@ void Window::insert() {
         probe(files);
     });
     connect(choose, &QPushButton::clicked, &dialog, [&] {
-        auto path = QFileDialog::getOpenFileName(&dialog, "Choose a native plug-in binary",
-                                                 QDir::homePath(), "Plug-in (*.so *.clap *.vst3)");
+        auto path = QFileDialog::getOpenFileName(&dialog, "Choose a plug-in binary", QDir::homePath(),
+                                                 "Plug-in (*.so *.clap *.vst3 *.dll *.DLL)", nullptr,
+                                                 QFileDialog::DontResolveSymlinks);
         if (!path.isEmpty())
-            probe({path});
+            protect([&] { probe({pluginBinary(path)}); });
+    });
+    connect(windows, &QPushButton::clicked, &dialog, [&] {
+        QDialog setup(&dialog);
+        setup.setObjectName("windowsSetup");
+        setup.setWindowTitle("Windows plug-ins");
+        setup.resize(650, 375);
+        auto layout = new QVBoxLayout(&setup);
+        auto description =
+            new QLabel("Fretwork uses Wine and yabridge. Add a trusted Windows VST folder or scan "
+                       "existing wrappers. "
+                       "Only run plug-ins you trust. Wine programs can access your files.");
+        description->setWordWrap(true);
+        layout->addWidget(description);
+        auto prefix = new QLabel("Private Wine prefix    /    " + pluginHome() + "/wine");
+        prefix->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        prefix->setWordWrap(true);
+        layout->addWidget(prefix);
+        auto log = new QPlainTextEdit;
+        log->setReadOnly(true);
+        log->setPlainText(
+            "Install Windows VSTs in the private prefix, then choose Sync defaults.\n"
+            "For an existing Wine prefix, add its VST folder directly.\n\n"
+            "To get the bridge and free examples, run tools/try-vsts in the Fretwork source folder.");
+        layout->addWidget(log);
+        auto commands = new QHBoxLayout;
+        layout->addLayout(commands);
+        auto add = new QPushButton("Add folder and sync…");
+        auto defaults = new QPushButton("Sync defaults");
+        auto sync = new QPushButton("Resync");
+        auto status = new QPushButton("Status");
+        auto search = new QPushButton("Scan wrappers");
+        search->setObjectName("scanWrappers");
+        for (auto b : {add, defaults, sync, status, search}) {
+            commands->addWidget(b);
+            b->setAutoDefault(false);
+        }
+        auto execute = [&](QStringList args) {
+            auto exe = QCoreApplication::applicationDirPath() + "/fretwork-windows";
+            if (!QFileInfo(exe).isExecutable()) {
+                log->setPlainText("Install fretwork-windows beside the app and try again.");
+                return;
+            }
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("FRETWORK_PLUGIN_HOME", pluginHome());
+            QProcess proc;
+            proc.setProcessEnvironment(env);
+            proc.setProcessChannelMode(QProcess::MergedChannels);
+            QProgressDialog wait("Updating Windows plug-ins…", "Cancel", 0, 0, &setup);
+            wait.setWindowModality(Qt::WindowModal);
+            wait.setMinimumDuration(0);
+            log->clear();
+            proc.start(exe, args);
+            QElapsedTimer watch;
+            watch.start();
+            while (!proc.waitForFinished(60) && proc.state() != QProcess::NotRunning) {
+                auto text = proc.readAll();
+                if (!text.isEmpty())
+                    log->appendPlainText(QString::fromLocal8Bit(text).trimmed());
+                QApplication::processEvents();
+                if (wait.wasCanceled() || watch.elapsed() > 120000) {
+                    proc.kill();
+                    proc.waitForFinished(500);
+                    log->appendPlainText("Stopped. Check the bridge status before rescanning.");
+                    return;
+                }
+            }
+            log->appendPlainText(QString::fromLocal8Bit(proc.readAll()).trimmed());
+            if (proc.exitStatus() == QProcess::NormalExit && !proc.exitCode() &&
+                proc.error() != QProcess::FailedToStart) {
+                if (args.first() != "--status")
+                    setup.accept();
+            } else
+                log->appendPlainText("Check Wine and yabridge, then try again.");
+        };
+        connect(status, &QPushButton::clicked, &setup, [&] { execute({"--status"}); });
+        connect(defaults, &QPushButton::clicked, &setup, [&] { execute({"--defaults"}); });
+        connect(sync, &QPushButton::clicked, &setup, [&] { execute({"--sync"}); });
+        connect(add, &QPushButton::clicked, &setup, [&] {
+            auto folder = QFileDialog::getExistingDirectory(&setup, "Trusted Windows plug-in folder",
+                                                            QDir::homePath());
+            if (!folder.isEmpty())
+                execute({"--add", folder});
+        });
+        connect(search, &QPushButton::clicked, &setup, &QDialog::accept);
+        if (setup.exec()) {
+            std::erase_if(known, [](const auto& d) { return windowsWrapper(d.path); });
+            populate();
+            probe(discoverPlugins(windowsRoots()));
+            query->setText("Windows  /");
+        }
     });
     buttons(dialog, box, "Insert");
     connect(list, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);

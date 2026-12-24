@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "plugin_paths.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -133,7 +134,7 @@ struct Isolated final : Plugin {
     explicit Isolated(const Descriptor& d, const QByteArray& state) {
         conn.start(d, state);
         page = conn.page;
-        if (!ask(conn.control, 0, 10000)) {
+        if (!ask(conn.control, 0, windowsWrapper(d.path) ? 45000 : 10000)) {
             if (failed)
                 fail("Plug-in worker stopped or timed out while loading " + d.name);
             fail(QString::fromUtf8(page->get()));
@@ -166,8 +167,10 @@ struct Isolated final : Plugin {
         std::copy_n(l, n, page->l);
         std::copy_n(r, n, page->r);
         std::copy(p.begin(), p.end(), page->values);
-        if (!ask(conn.audio, 'P', 40))
+        if (!ask(conn.audio, 'P', 40)) {
+            failed = true;
             return;
+        }
         std::copy_n(page->l, n, l);
         std::copy_n(page->r, n, r);
         latency = page->latency.load();
@@ -213,11 +216,20 @@ struct Isolated final : Plugin {
         if (failed || values.size() != params.size())
             return false;
         std::copy(values.begin(), values.end(), page->values);
-        return ask(conn.control, 'E', 4000);
+        return ask(conn.control, 'E', 10000);
     }
+    bool supportsEditor() override { return ask(conn.control, 'V', 4000); }
     void closeEditor() override {
         if (!failed)
             ask(conn.control, 'C', 300);
+    }
+    EditorStatus editorStatus() override {
+        EditorStatus status;
+        if (ask(conn.control, 'G', 2000)) {
+            QDataStream stream(page->get());
+            stream >> status.width >> status.height >> status.painted;
+        }
+        return status;
     }
     void reactivate() override {
         if (!ask(conn.control, 'A', 3000))

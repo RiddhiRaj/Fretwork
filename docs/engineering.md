@@ -20,6 +20,14 @@ The engine has one publisher and one audio reader. The publisher copies the proj
 - `src/warp.cpp` uses the [Rubber Band C API](https://github.com/breakfastquay/rubberband/blob/default/rubberband/rubberband-c.h) with the R3 engine and linked channels. The offline passes study and process blocks of up to 4,096 frames. Monotone frame pairs include endpoints in the project. Omit the implicit origin in the R3 map. Check the exact output frame count before replacing a clip.
 - Format 6 stores pad media and settings, rendered warp audio, warp sources and markers. Negative input numbers map to consecutive stereo pairs, beginning with −1 for 1+2. Older manifests only support the first stereo pair.
 
+## Plug-in discovery and compatibility
+
+`src/plugin_paths.cpp` selects the Linux module for the current CPU inside a VST3 bundle. It preserves wrapper paths, since several yabridge instances can use the same library. A manually selected Windows file must match a link to the original inside a known wrapper. The scanner ignores PE files. Only probe and worker processes adjust their environment for the private bridge. The `fretwork-windows` helper gives yabridgectl its own home and configuration directories. [Setup and usage](guide.md#windows-plug-ins) describe the optional dependencies.
+
+`src/vst_messages.h` supplies reference-counted VST3 messages and attribute lists. Hidden parameters such as internal MIDI mappings stay out of the user controls. The processor can write to preallocated output queues. A bounded ring delivers controller updates on the worker event loop.
+
+The `plugin_paths` test uses compiled Linux fixtures in the yabridge layout. The `windows_catalog` test substitutes local commands for Wine and yabridgectl to check paths and repeat syncs. Test real Windows plug-ins separately on a desktop with `./tools/try-vsts --windows --no-launch`. The explicit GUI test looks for a mapped X11 child with nonuniform pixels on two openings. It does not store images, test mouse gestures or evaluate the sound.
+
 ## Plug-in workers and recovery
 
 - `src/bridge.cpp` starts `fretwork-plugin-host` next to the app. Each worker has a shared memory region of fixed size and independent audio and control pipe pairs. A byte hands off a block and the reply releases it. The synchronous round trip adds scheduling cost per insert. A 40 ms audio timeout or worker exit fails the insert. The dry input passes through on failure and export aborts. The timeout can exceed the device buffer budget. Process isolation does not restrict file access.

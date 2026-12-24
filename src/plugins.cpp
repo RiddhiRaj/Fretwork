@@ -1,11 +1,11 @@
 #include "plugins.h"
+#include "plugin_paths.h"
 #include <ladspa/ladspa.h>
 #include <lilv/lilv.h>
 #ifdef FW_LEGACY_VST
 #include <vestige/aeffectx.h>
 #endif
-#include <QDirIterator>
-#include <QSet>
+#include <QDir>
 #include <QSysInfo>
 namespace fw {
 namespace {
@@ -218,6 +218,17 @@ struct Ladspa final : ControlPlugin {
     void run(int n) override { desc->run(handle, n); }
 };
 #ifdef FW_LEGACY_VST
+using LegacyEntry = AEffect* (*)(audioMasterCallback);
+LegacyEntry legacyEntry(const Library& lib, const QString& file) {
+    if (auto entry = lib.symbol<LegacyEntry>("VSTPluginMain"))
+        return entry;
+    // Older Linux hosts and DPF use the original "main" alias. Restrict
+    // fallback to VST candidates so other types of .so keep their own ABI.
+    if (file.endsWith("-vst.so", Qt::CaseInsensitive) || file.contains("/vst/", Qt::CaseInsensitive) ||
+        file.contains("/.vst/"))
+        return lib.symbol<LegacyEntry>("main");
+    return nullptr;
+}
 struct Legacy final : Plugin {
     Library lib;
     AEffect* fx = nullptr;
@@ -229,6 +240,7 @@ struct Legacy final : Plugin {
         for (size_t i = 0; i < values.size(); ++i)
             fx->setParameter(fx, int(i), values[i]);
     }
+    bool supportsEditor() override { return fx->flags & effFlagsHasEditor; }
     bool attachEditor(uintptr_t parent) override {
         if (!(fx->flags & effFlagsHasEditor))
             return false;
@@ -301,7 +313,7 @@ struct Legacy final : Plugin {
         latency = unsigned(std::max(0, frames));
     }
     explicit Legacy(const Descriptor& d) : lib(d.path) {
-        auto entry = lib.symbol<AEffect* (*)(audioMasterCallback)>("VSTPluginMain");
+        auto entry = legacyEntry(lib, d.path);
         if (!entry || !(fx = entry(host)) || fx->magic != kEffectMagic)
             fail("Invalid legacy module");
         fx->user = this;
@@ -393,7 +405,8 @@ std::vector<Descriptor> scanLV2() {
     }
     return list;
 }
-std::vector<Descriptor> scanFile(const QString& path) {
+std::vector<Descriptor> scanFile(const QString& file) {
+    const auto path = pluginBinary(file);
     if (path.endsWith(".clap", Qt::CaseInsensitive))
         return scanClap(path);
     if (path.endsWith(".vst3", Qt::CaseInsensitive) || path.contains(".vst3/"))
@@ -409,7 +422,7 @@ std::vector<Descriptor> scanFile(const QString& path) {
         }
     }
 #ifdef FW_LEGACY_VST
-    if (lib.symbol<void*>("VSTPluginMain")) {
+    if (legacyEntry(lib, path)) {
         Descriptor d{"VST2", path, {}, {}};
         Legacy fx(d);
         d.name = fx.name;
@@ -422,6 +435,7 @@ std::vector<Descriptor> scanFile(const QString& path) {
 }
 QStringList pluginFiles(const QStringList& extra) {
     QStringList paths = extra;
+    paths << pluginHome() + "/native/usr/lib" << windowsRoots();
     for (QString format : {"vst3", "clap", "vst", "ladspa"}) {
         paths << QDir::homePath() + "/." + format << QDir::homePath() + "/.local/lib/" + format
               << "/usr/lib/" + format << "/usr/local/lib/" + format
@@ -429,13 +443,7 @@ QStringList pluginFiles(const QStringList& extra) {
         paths += qEnvironmentVariable((format.toUpper() + "_PATH").toLatin1())
                      .split(':', Qt::SkipEmptyParts);
     }
-    QSet<QString> found;
-    for (auto& path : paths) {
-        QDirIterator it(path, {"*.so", "*.clap", "*.vst3"}, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext())
-            found.insert(it.next());
-    }
-    return found.values();
+    return discoverPlugins(paths);
 }
 Slot loadLocal(const Descriptor& d, const QByteArray& state) {
     Slot s;
