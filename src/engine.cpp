@@ -1,5 +1,6 @@
 #include "comp.h"
 #include "core.h"
+#include "routing.h"
 #include "vocal.h"
 #include <chrono>
 #include <thread>
@@ -105,20 +106,29 @@ void mixClip(const Clip& c, Voice voice, Frame pos, int n, float* l, float* r, b
         }
     }
 }
-float mixAutomated(const Track& t, Frame pos, int n, const float* l, const float* r, Stereo* out) {
-    alignas(64) float volume[block], pan[block];
-    t.volume.fill(pos, {volume, size_t(n)}, t.db);
-    t.balance.fill(pos, {pan, size_t(n)}, t.pan);
-    float m = 0;
-    for (int i = 0; i < n; ++i) {
-        float g = amp(volume[i]);
-        float a = l[i] * (g * std::min(1.f, 1 - pan[i]));
-        float b = r[i] * (g * std::min(1.f, 1 + pan[i]));
-        out[i].l += a;
-        out[i].r += b;
-        m = std::max({m, std::abs(a), std::abs(b)});
+Stereo faderGain(float db, float pan) {
+    float g = amp(db);
+    return {g * std::min(1.f, 1 - pan), g * std::min(1.f, 1 + pan)};
+}
+void fader(const Track& t, Frame pos, int n, bool playing, float* l, float* r) {
+    if (playing && (t.volume.active() || t.balance.active())) {
+        alignas(64) float volume[block], pan[block];
+        t.volume.fill(pos, {volume, size_t(n)}, t.db);
+        t.balance.fill(pos, {pan, size_t(n)}, t.pan);
+        for (int i = 0; i < n; ++i) {
+            auto gain = faderGain(volume[i], pan[i]);
+            l[i] *= gain.l;
+            r[i] *= gain.r;
+        }
+    } else {
+        float db = playing ? t.db : t.volume.at(pos, t.db);
+        float pan = playing ? t.pan : t.balance.at(pos, t.pan);
+        auto gain = faderGain(db, pan);
+        for (int i = 0; i < n; ++i) {
+            l[i] *= gain.l;
+            r[i] *= gain.r;
+        }
     }
-    return m;
 }
 } // namespace
 void Keys::push(Key e) {
@@ -179,67 +189,230 @@ void resetPlugins(const Project& p) {
             if (s.unit)
                 s.unit->reset();
 }
-void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bool playing, bool click,
-            bool restart, Meters* meters, int recordingTrack) {
+void MixGraph::process(const Project& p, MixTime time, int n, const Input* in, Stereo* out,
+                       bool playing, bool click, bool restart, Meters* meters, int recordingTrack,
+                       bool priming, bool drain) {
     std::fill_n(out, n, Stereo{});
-    const bool solo =
-        std::any_of(p.tracks.begin(), p.tracks.end(), [](const Track& t) { return t.solo; });
+    for (int i : order)
+        if (channels[i].solo != p.tracks[i].solo) {
+            updateSolo(p);
+            break;
+        }
+    for (auto& c : channels)
+        if (!c.audio.empty())
+            std::fill_n(c.audio.data(), n, Stereo{});
     alignas(64) float l[block], r[block];
-    // One scratch block for all take stacks, reused across clips and tracks.
-    alignas(64) Stereo selection[block];
-    for (size_t index = 0; index < p.tracks.size(); ++index) {
-        auto& t = p.tracks[index];
-        // An armed player needs to see the dry level even with direct hardware monitoring.
-        if (t.armed && in && meters) {
+    alignas(64) Stereo scratch[block];
+    const bool direct = fastMonitor && total && in;
+    Frame pos = time.position;
+    // Split only at the local time discontinuity. Previous-pass audio may
+    // still be reaching a compensated insert after the source has wrapped.
+    auto chunks = [&](int delay, auto fn) {
+        int at = 0;
+        while (at < n) {
+            auto now = time;
+            if (playing) {
+                now.position += at;
+                if (now.sinceWrap >= 0)
+                    now.sinceWrap += at;
+            }
+            int count = playing ? now.span(delay, n - at) : n;
+            fn(at, count, playing ? now.at(delay) : pos);
+            at += count;
+        }
+    };
+    for (int index : order) {
+        auto& c = channels[index];
+        const Track& t = p.tracks[index];
+        if (in && meters && t.armed) {
             float dry = 0;
             for (int i = 0; i < n; ++i) {
-                auto source = t.source(in[i]);
-                dry = std::max({dry, std::abs(source.l), std::abs(source.r)});
+                auto s = t.source(in[i]);
+                dry = std::max({dry, std::abs(s.l), std::abs(s.r)});
             }
             peak(meters->tracks[index], dry);
         }
-        const bool listen = t.monitor && in;
-        if (!playing && !listen)
+        const bool listen = t.monitor && in && !direct;
+        if (!playing && !listen && !(c.downstreamOfMonitor && in && !direct))
             continue;
-        std::fill_n(l, n, 0);
-        std::fill_n(r, n, 0);
+        if (t.mixChannel()) {
+            for (int i = 0; i < n; ++i) {
+                l[i] = c.audio[i].l;
+                r[i] = c.audio[i].r;
+            }
+        } else {
+            std::fill_n(l, n, 0);
+            std::fill_n(r, n, 0);
+        }
         Keys keys;
-        bool external = std::any_of(t.rack.begin(), t.rack.end(), [](const Slot& s) {
-            return s.unit && s.unit->instrument && !s.bypass;
-        });
-        if (playing && int(index) != recordingTrack)
-            for (auto& c : t.clips)
-                mixClip(c, t.voice, pos, n, l, r, external, restart, keys, selection);
+        // Release notes crossing the right marker without clearing delayed
+        // audio still in flight, both on a wrap and at the start of a tail.
+        if ((restart || drain) && c.held.any()) {
+            for (int pitch = 0; pitch < 128; ++pitch)
+                if (c.held[pitch])
+                    keys.push({0, pitch, 0, false});
+            c.held.reset();
+        }
+        if (playing && !drain && index != recordingTrack && !t.clips.empty()) {
+            for (const auto& clip : t.clips)
+                mixClip(clip, t.voice, pos, n, l, r, c.externalInstrument, restart, keys, scratch);
+            for (int i = 0; i < keys.size; ++i) {
+                auto& e = keys.events[i];
+                if (unsigned(e.pitch) < 128)
+                    c.held[e.pitch] = e.down;
+            }
+        }
         if (listen)
             for (int i = 0; i < n; ++i) {
                 auto s = t.source(in[i]);
                 l[i] += s.l;
                 r[i] += s.r;
             }
-        Context ctx{pos, float(p.tempo), playing, keys};
-        for (auto& s : t.rack)
-            if (!s.bypass && s.unit)
-                s.process(l, r, n, ctx);
-        if (t.mute || (solo && !t.solo))
-            continue;
-        float m = 0;
-        if (playing && (t.volume.active() || t.balance.active()))
-            m = mixAutomated(t, pos, n, l, r, out);
-        else {
-            float db = playing ? t.db : t.volume.at(pos, t.db),
-                  pan = playing ? t.pan : t.balance.at(pos, t.pan);
-            float lv = amp(db) * std::min(1.f, 1 - pan);
-            float rv = amp(db) * std::min(1.f, 1 + pan);
-            for (int i = 0; i < n; ++i) {
-                float a = l[i] * lv, b = r[i] * rv;
-                out[i].l += a;
-                out[i].r += b;
-                m = std::max({m, std::abs(a), std::abs(b)});
+        for (size_t j = 0; j < c.rack.size(); ++j) {
+            auto& step = c.rack[j];
+            if (!step.active)
+                continue;
+            const auto& slot = t.rack[j];
+            std::span<const Stereo> detector;
+            if (step.key >= 0) {
+                const auto* key = channels[step.key].audio.data();
+                if (!step.detector.data.empty()) {
+                    for (int i = 0; i < n; ++i)
+                        scratch[i] = step.detector.shift(key[i]);
+                    key = scratch;
+                }
+                detector = {key, size_t(n)};
+                if (!step.signal.data.empty())
+                    for (int i = 0; i < n; ++i) {
+                        auto v = step.signal.shift({l[i], r[i]});
+                        l[i] = v.l;
+                        r[i] = v.r;
+                    }
             }
+            chunks(step.arrival, [&](int at, int count, Frame f) {
+                Keys subset;
+                if (count != n)
+                    for (int i = 0; i < keys.size; ++i) {
+                        auto event = keys.events[i];
+                        if (event.at >= at && event.at < at + count) {
+                            event.at -= at;
+                            subset.events[subset.size++] = event;
+                        }
+                    }
+                Context ctx{f, float(p.tempo), playing, count == n ? keys : subset};
+                if (!detector.empty())
+                    ctx.sidechain = detector.subspan(at, count);
+                ctx.wetOnly = t.voice == Voice::Return;
+                slot.process(l + at, r + at, count, ctx);
+            });
         }
-        if (meters && !(in && t.armed))
+        // Most strips have one undelayed destination. Combine gain, pan,
+        // metering and summing in one pass without writing the scratch back.
+        if (c.sends.empty() && !c.keyed && c.output.line.data.empty() && c.output.audible && !t.mute &&
+            !t.volume.active() && !t.balance.active()) {
+            auto gain = faderGain(t.db, t.pan);
+            auto* dest = c.output.target < 0 ? out : channels[c.output.target].audio.data();
+            float m = 0;
+            for (int i = 0; i < n; ++i) {
+                float x = l[i] * gain.l, y = r[i] * gain.r;
+                m = std::max({m, std::abs(x), std::abs(y)});
+                dest[i].l += x;
+                dest[i].r += y;
+            }
+            if (meters && !(in && t.armed))
+                peak(meters->tracks[index], m);
+            continue;
+        }
+        auto route = [&](Route& edge, float gain) {
+            if (!edge.audible) {
+                // Keep hidden paths in time for the next change of solo.
+                if (!edge.line.data.empty())
+                    for (int i = 0; i < n; ++i)
+                        edge.line.shift(gain == 0 ? Stereo{} : Stereo{l[i] * gain, r[i] * gain});
+                return;
+            }
+            auto* dest = edge.target < 0 ? out : channels[edge.target].audio.data();
+            if (edge.line.data.empty()) {
+                if (gain == 0)
+                    return;
+                for (int i = 0; i < n; ++i) {
+                    dest[i].l += l[i] * gain;
+                    dest[i].r += r[i] * gain;
+                }
+            } else {
+                for (int i = 0; i < n; ++i) {
+                    auto s = edge.line.shift(gain == 0 ? Stereo{} : Stereo{l[i] * gain, r[i] * gain});
+                    dest[i].l += s.l;
+                    dest[i].r += s.r;
+                }
+            }
+        };
+        auto sends = [&](bool pre) {
+            for (size_t j = 0; j < c.sends.size(); ++j) {
+                auto& send = t.sends[j];
+                if (send.pre == pre)
+                    route(c.sends[j], t.mute ? 0 : amp(send.db));
+            }
+        };
+        if (!c.sends.empty())
+            sends(true);
+        chunks(c.finish,
+               [&](int at, int count, Frame f) { fader(t, f, count, playing, l + at, r + at); });
+        if (c.keyed)
+            for (int i = 0; i < n; ++i)
+                c.audio[i] = t.mute ? Stereo{} : Stereo{l[i], r[i]};
+        if (meters && !t.mute && !(in && t.armed)) {
+            float m = 0;
+            for (int i = 0; i < n; ++i)
+                m = std::max({m, std::abs(l[i]), std::abs(r[i])});
             peak(meters->tracks[index], m);
+        }
+        if (!c.sends.empty())
+            sends(false);
+        route(c.output, t.mute ? 0 : 1);
     }
+    if (priming)
+        std::fill_n(out, n, Stereo{});
+    // A separate path never runs a plug-in instance twice. Playback and
+    // sidechain keys retain their full racks, timing and delay histories.
+    if (direct) {
+        for (int index : order) {
+            auto& c = channels[index];
+            auto& t = p.tracks[index];
+            if (!t.monitor || t.mute || !c.output.audible)
+                continue;
+            for (int i = 0; i < n; ++i) {
+                auto s = t.source(in[i]);
+                l[i] = s.l;
+                r[i] = s.r;
+            }
+            Keys empty;
+            Frame at = playing && !priming ? time.at(total) : pos;
+            for (size_t j = 0; j < c.rack.size(); ++j)
+                if (auto* fx = c.rack[j].monitor.get()) {
+                    auto& slot = t.rack[j];
+                    fx->process(l, r, n, slot.values,
+                                {at, float(p.tempo), playing, empty, slot.automation});
+                }
+            bool audible = true;
+            for (int ch = index; ch >= 0; ch = p.tracks[ch].output) {
+                auto& strip = p.tracks[ch];
+                if (strip.mute || !channels[ch].output.audible) {
+                    audible = false;
+                    break;
+                }
+                fader(strip, at, n, playing, l, r);
+            }
+            if (audible)
+                for (int i = 0; i < n; ++i) {
+                    out[i].l += l[i];
+                    out[i].r += r[i];
+                }
+        }
+    }
+    if (playing)
+        pos = time.at(total);
+
     float left = 0, right = 0, input = 0;
     const Frame beat = p.beat();
     const float level = amp(p.master);
@@ -247,7 +420,7 @@ void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bo
         if (in)
             for (float s : in[i])
                 input = std::max(input, std::abs(s));
-        if (click && playing) {
+        if (click && playing && !priming) {
             auto t = (pos + i) % beat;
             if (t < 1200) {
                 float freq = ((pos + i) / beat % 4) == 0 ? 1760 : 1175;
@@ -266,13 +439,56 @@ void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bo
         peak(meters->input, input);
     }
 }
-void Engine::publish(const Project& p) {
-    auto next = std::make_unique<Project>(p);
+// Stateless convenience for previews and tests. Streaming callers retain one
+// graph for the lifetime of the transport or offline export.
+void render(const Project& p, Frame pos, int n, const Input* in, Stereo* out, bool playing, bool click,
+            bool restart, Meters* meters, int recordingTrack) {
+    MixGraph graph(p, true);
+    graph.process(p, {pos}, n, in, out, playing, click, restart, meters, recordingTrack);
+}
+void Engine::publish(const Project& p, bool rebuild) {
+    auto next = std::make_unique<Snapshot>();
+    next->project = p;
+    // Keep the dry recorder continuous. A latency report arriving during a take
+    // is applied after stop, even if the user moves a fader in the meantime.
+    next->graph = !rebuild && current && current->graph->matches(p, !sink.load())
+                      ? current->graph
+                      : std::make_shared<MixGraph>(p, true);
     if (current)
         retired.push_back(std::move(current));
     current = std::move(next);
     live.store(current.get());
     collect();
+}
+int Engine::latency() const {
+    if (!current)
+        return 0;
+    return current->graph->limited ? -1 : current->graph->latency();
+}
+bool Engine::refreshLatency(const Project& p) {
+    if (!current || sink.load())
+        return false;
+    bool suspended = false;
+    try {
+        for (auto& t : p.tracks)
+            for (auto& s : t.rack)
+                if (s.unit && s.unit->restartRequested.exchange(false)) {
+                    if (!suspended)
+                        park();
+                    suspended = true;
+                    s.unit->reactivate();
+                }
+        if (!suspended && current->graph->matches(p))
+            return false;
+        publish(p, suspended);
+    } catch (...) {
+        if (suspended)
+            resume();
+        throw;
+    }
+    if (suspended)
+        resume();
+    return true;
 }
 void Engine::collect() {
     if (!reading.load())
@@ -325,40 +541,71 @@ void Engine::process(const Input* in, Stereo* out, int frames) {
     _mm_setcsr(old | 0x8040);
 #endif
     auto begin = std::chrono::steady_clock::now();
-    const Project& p = *live.load();
+    auto& snapshot = *live.load();
+    const Project& p = snapshot.project;
+    auto& graph = *snapshot.graph;
     auto* take = sink.load();
     auto seek = target.exchange(-1);
     bool play = playing.load();
-    bool restart = (seek >= 0 || play != running);
-    running = play;
-    if (seek >= 0)
-        cursor = seek;
-    int done = 0;
     const bool cycling = take && take->cycle;
     const Frame left = cycling ? take->start : p.left, right = cycling ? left + take->cycle : p.right;
     const bool repeat = cycling || (!take && p.loop && right > left);
+    const bool loopChanged = lastLeft != (repeat ? left : 0) || lastRight != (repeat ? right : 0);
+    lastLeft = repeat ? left : 0;
+    lastRight = repeat ? right : 0;
+    if (loopChanged)
+        sinceWrap = -1;
+    bool restart =
+        seek >= 0 || play != running || graph.fresh || (play && graph.latency() && loopChanged);
+    running = play;
+    if (restart) {
+        if (seek >= 0)
+            heard = seek;
+        cursor = heard;
+        pending = play ? graph.latency() : 0;
+        sinceWrap = -1;
+        graph.reset();
+        resetPlugins(p);
+    }
+    int done = 0;
     while (done < frames) {
         int n = std::min(block, frames - done);
         if (play && repeat) {
             if (cursor >= right) {
                 cursor = left;
+                if (sinceWrap < 0)
+                    sinceWrap = 0;
                 restart = true;
+                // A delayed final beat can still be in flight on a loop wrap.
+                if (!graph.latency())
+                    resetPlugins(p);
             }
-            n = int(std::min<Frame>(n, right - cursor));
+            if (heard >= right)
+                heard = left;
+            n = int(std::min<Frame>({n, right - cursor, right - heard}));
         }
-        if (restart)
-            resetPlugins(p);
+        if (pending)
+            n = std::min(n, pending);
         const auto* input = in ? in + done : nullptr;
         if (input)
             tuner.send(input, n);
-        if (take && play && input)
+        // Start the dry recording with the audible transport, never with
+        // the future frames used to fill a compensated playback pipeline.
+        if (take && play && input && !pending)
             take->capture(p.tracks[take->track], input, n);
-        render(p, cursor, n, input, out + done, play, p.click, restart, &meters,
-               cycling ? take->track : -1);
-        if (play)
+        graph.process(p, {cursor, left, right, repeat ? sinceWrap : -1}, n, input, out + done, play,
+                      p.click, restart, &meters, cycling ? take->track : -1, pending > 0);
+        if (play) {
             cursor += n;
-        if (cursor >= maxTime && !repeat) {
-            cursor = maxTime;
+            if (sinceWrap >= 0)
+                sinceWrap += n;
+            if (pending)
+                pending -= n;
+            else
+                heard += n;
+        }
+        if (heard >= maxTime && !repeat) {
+            heard = cursor = maxTime;
             playing = play = false;
             if (take)
                 take->failed = true;
@@ -367,7 +614,7 @@ void Engine::process(const Input* in, Stereo* out, int frames) {
         restart = false;
     }
     if (target.load() < 0)
-        position = cursor;
+        position = heard;
     reading.store(false);
     double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     loadPermille = int(1000. * dt * rate / std::max(frames, 1));

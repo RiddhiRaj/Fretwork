@@ -20,6 +20,17 @@ struct ControlPlugin : Plugin {
     Ports ports;
     std::vector<Range> ranges;
     std::vector<float> controls;
+    int latencyPort = -1;
+    void updateLatency() {
+        if (latencyPort < 0)
+            return;
+        float frames = controls[latencyPort];
+        unsigned value = std::isfinite(frames) && frames > 0
+                             ? unsigned(std::round(std::min(frames, float(10 * rate + 1))))
+                             : 0;
+        if (latency.load(std::memory_order_relaxed) != value)
+            latency.store(value, std::memory_order_relaxed);
+    }
     void add(int index, const QString& label, float lo, float hi, float def, bool step) {
         if (!std::isfinite(lo))
             lo = 0;
@@ -31,20 +42,25 @@ struct ControlPlugin : Plugin {
         ranges.push_back({index, lo, hi, step});
     }
     float* port(bool input) {
+        if (input && ports.inputs == 2 && ports.auxiliary < 2) {
+            acceptsSidechain = true;
+            return ports.in[2 + ports.auxiliary++];
+        }
         auto& n = input ? ports.inputs : ports.outputs;
         if (n >= 2)
             fail("Too many audio ports");
         return input ? ports.in[n++] : ports.out[n++];
     }
     virtual void run(int n) = 0;
-    void process(float* l, float* r, int n, std::span<const float> p, const Context&) override {
+    void process(float* l, float* r, int n, std::span<const float> p, const Context& ctx) override {
         for (size_t i = 0; i < ranges.size(); ++i) {
             auto& q = ranges[i];
             float f = q.min + (q.max - q.min) * p[i];
             controls[q.index] = q.stepped ? std::round(f) : f;
         }
-        ports.prepare(l, r, n);
+        ports.prepare(l, r, n, ctx.sidechain);
         run(n);
+        updateLatency();
         ports.finish(l, r, n);
     }
 };
@@ -94,6 +110,18 @@ struct Lv2 final : ControlPlugin {
         }
         ports.validate();
         lilv_instance_activate(instance.get());
+        if (lilv_plugin_has_latency(p)) {
+            auto port = lilv_plugin_get_latency_port_index(p);
+            if (port < controls.size()) {
+                latencyPort = int(port);
+                run(0);
+                updateLatency();
+            }
+        }
+    }
+    void reset() override {
+        lilv_instance_deactivate(instance.get());
+        lilv_instance_activate(instance.get());
     }
     ~Lv2() override { lilv_instance_deactivate(instance.get()); }
     void run(int n) override { lilv_instance_run(instance.get(), n); }
@@ -128,8 +156,13 @@ struct Ladspa final : ControlPlugin {
                 data.push_back(port(in));
             else {
                 data.push_back(&controls[i]);
-                if (!in)
+                if (!in) {
+                    if (QString::fromUtf8(desc->PortNames[i])
+                            .trimmed()
+                            .compare("latency", Qt::CaseInsensitive) == 0)
+                        latencyPort = int(i);
                     continue;
+                }
                 auto& hint = desc->PortRangeHints[i];
                 auto h = hint.HintDescriptor;
                 float mult = LADSPA_IS_HINT_SAMPLE_RATE(h) ? rate : 1;
@@ -164,6 +197,18 @@ struct Ladspa final : ControlPlugin {
             desc->connect_port(handle, i, data[i]);
         if (desc->activate)
             desc->activate(handle);
+        if (latencyPort >= 0) {
+            run(1);
+            updateLatency();
+            reset();
+        }
+    }
+    void reset() override {
+        if (desc->activate) {
+            if (desc->deactivate)
+                desc->deactivate(handle);
+            desc->activate(handle);
+        }
     }
     ~Ladspa() override {
         if (desc->deactivate)
@@ -187,6 +232,10 @@ struct Legacy final : Plugin {
             return rate;
         case audioMasterGetBlockSize:
             return block;
+        case audioMasterIOChanged:
+            if (f && f->user)
+                static_cast<Legacy*>(f->user)->updateLatency();
+            return 1;
         case audioMasterGetTime:
             return f && f->user ? reinterpret_cast<intptr_t>(&static_cast<Legacy*>(f->user)->timing)
                                 : 0;
@@ -202,6 +251,12 @@ struct Legacy final : Plugin {
     intptr_t call(int opcode, int index = 0, intptr_t value = 0, void* data = nullptr, float arg = 0) {
         return fx->dispatcher(fx, opcode, index, value, data, arg);
     }
+    void updateLatency() {
+        // VeSTige leaves the ABI's initialDelay and quality fields unnamed.
+        int32_t frames = 0;
+        std::memcpy(&frames, fx->empty3, sizeof frames);
+        latency = unsigned(std::max(0, frames));
+    }
     explicit Legacy(const Descriptor& d) : lib(d.path) {
         auto entry = lib.symbol<AEffect* (*)(audioMasterCallback)>("VSTPluginMain");
         if (!entry || !(fx = entry(host)) || fx->magic != kEffectMagic)
@@ -210,6 +265,11 @@ struct Legacy final : Plugin {
         call(effOpen);
         try {
             ports.inputs = fx->numInputs;
+            if (ports.inputs == 3 || ports.inputs == 4) {
+                ports.auxiliary = ports.inputs - 2;
+                ports.inputs = 2;
+                acceptsSidechain = true;
+            }
             ports.outputs = fx->numOutputs;
             ports.validate();
             if (!fx->processReplacing || fx->numParams < 0 || fx->numParams > 65536)
@@ -228,6 +288,7 @@ struct Legacy final : Plugin {
             }
             last.assign(params.size(), -1);
             call(effMainsChanged, 0, 1);
+            updateLatency();
         } catch (...) {
             call(effClose);
             throw;
@@ -267,7 +328,7 @@ struct Legacy final : Plugin {
             auto& e = ctx.keys.events[i];
             send(e.at, e.down ? 0x90 : 0x80, e.pitch, int(e.velocity * 127));
         }
-        ports.prepare(l, r, n);
+        ports.prepare(l, r, n, ctx.sidechain);
         fx->processReplacing(fx, ports.in, ports.out, n);
         ports.finish(l, r, n);
     }

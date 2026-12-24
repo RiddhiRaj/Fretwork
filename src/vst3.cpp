@@ -87,10 +87,16 @@ struct Host : Borrowed<IHostApplication, IHostApplication_iid> {
     }
 };
 struct Handler : Borrowed<IComponentHandler, IComponentHandler_iid> {
+    std::atomic<bool>* restart = nullptr;
     tresult beginEdit(ParamID) override { return kResultOk; }
     tresult performEdit(ParamID, ParamValue) override { return kResultOk; }
     tresult endEdit(ParamID) override { return kResultOk; }
-    tresult restartComponent(int32) override { return kNotImplemented; }
+    tresult restartComponent(int32 flags) override {
+        if (!(flags & kLatencyChanged) || !restart)
+            return kNotImplemented;
+        *restart = true;
+        return kResultOk;
+    }
 };
 struct Queue final : Borrowed<IParamValueQueue, IParamValueQueue_iid> {
     ParamID id = 0;
@@ -192,6 +198,7 @@ struct Vst final : Plugin {
         return result == kResultOk ? stream.data : QByteArray{};
     }
     void init(const Descriptor& d, const QByteArray& state) {
+        handler.restart = &restartRequested;
         name = d.name;
         module = acquire(d.path);
         auto* factory = module->factory;
@@ -262,13 +269,21 @@ struct Vst final : Plugin {
             BusInfo info{};
             if (component->getBusInfo(kAudio, dir, 0, info) != kResultOk)
                 fail("No VST3 bus info");
-            for (int i = 0; i < count; ++i)
-                component->activateBus(kAudio, dir, i, i == 0);
+            for (int i = 0; i < count; ++i) {
+                BusInfo aux{};
+                bool side = i == 1 && dir == kInput &&
+                            component->getBusInfo(kAudio, dir, i, aux) == kResultOk &&
+                            aux.busType == kAux && aux.channelCount >= 1 && aux.channelCount <= 2;
+                auto status = component->activateBus(kAudio, dir, i, i == 0 || side);
+                if (side && status == kResultOk)
+                    ports.auxiliary = aux.channelCount;
+            }
             return info.channelCount;
         };
         ports.inputs = channels(kInput);
         ports.outputs = channels(kOutput);
         ports.validate();
+        acceptsSidechain = ports.auxiliary > 0;
         instrument = ports.inputs == 0;
         if (component->getBusCount(kEvent, kInput) > 0)
             component->activateBus(kEvent, kInput, 0, true);
@@ -276,6 +291,15 @@ struct Vst final : Plugin {
         if (processor->setupProcessing(setup) != kResultOk || component->setActive(true) != kResultOk)
             fail("VST3 activation failed");
         active = true;
+        latency = processor->getLatencySamples();
+    }
+    void reactivate() override {
+        reset();
+        component->setActive(false);
+        active = component->setActive(true) == kResultOk;
+        latency = active ? processor->getLatencySamples() : 0;
+        if (!active)
+            fail(name + " could not restart after a latency change");
     }
     ~Vst() override {
         if (started)
@@ -309,6 +333,8 @@ struct Vst final : Plugin {
         started = false;
     }
     void process(float* l, float* r, int n, std::span<const float> v, const Context& ctx) override {
+        if (!active)
+            return;
         if (!started) {
             processor->setProcessing(true);
             started = true;
@@ -332,18 +358,22 @@ struct Vst final : Plugin {
         time.projectTimeMusic = ctx.position * double(ctx.tempo) / (60. * rate);
         time.timeSigNumerator = time.timeSigDenominator = 4;
         time.tempo = ctx.tempo;
-        ports.prepare(l, r, n);
-        AudioBusBuffers in, out;
-        in.numChannels = ports.inputs;
-        in.channelBuffers32 = ports.in;
+        ports.prepare(l, r, n, ctx.sidechain);
+        AudioBusBuffers in[2], out;
+        in[0].numChannels = ports.inputs;
+        in[0].channelBuffers32 = ports.in;
+        in[1].numChannels = ports.auxiliary;
+        in[1].channelBuffers32 = ports.in + 2;
+        if (ctx.sidechain.empty())
+            in[1].silenceFlags = (1u << ports.auxiliary) - 1;
         out.numChannels = ports.outputs;
         out.channelBuffers32 = ports.out;
         ProcessData data;
         data.processMode = kRealtime;
         data.numSamples = n;
-        data.numInputs = ports.inputs ? 1 : 0;
+        data.numInputs = ports.auxiliary ? 2 : ports.inputs ? 1 : 0;
         data.numOutputs = 1;
-        data.inputs = &in;
+        data.inputs = in;
         data.outputs = &out;
         data.inputEvents = &events;
         data.inputParameterChanges = &changes;

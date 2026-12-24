@@ -85,7 +85,9 @@ void Slot::process(float* l, float* r, int n, const Context& ctx) const {
         return;
     }
     if (desc.native()) {
-        unit->process(l, r, n, values, {ctx.position, ctx.tempo, ctx.playing, ctx.keys, automation});
+        unit->process(
+            l, r, n, values,
+            {ctx.position, ctx.tempo, ctx.playing, ctx.keys, automation, ctx.sidechain, ctx.wetOnly});
         return;
     }
     // External adapters consume a single parameter set per call. Anchor each
@@ -130,7 +132,9 @@ void Slot::process(float* l, float* r, int n, const Context& ctx) const {
             event.at -= offset;
             keys.events[keys.size++] = event;
         }
-        unit->process(l + offset, r + offset, count, controls, {pos, ctx.tempo, ctx.playing, keys});
+        auto key = ctx.sidechain.empty() ? ctx.sidechain : ctx.sidechain.subspan(offset, count);
+        unit->process(l + offset, r + offset, count, controls,
+                      {pos, ctx.tempo, ctx.playing, keys, {}, key, ctx.wetOnly});
         offset += count;
     }
 }

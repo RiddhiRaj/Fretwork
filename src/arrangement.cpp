@@ -158,7 +158,8 @@ void Arrangement::drawBackground(QPainter& g) {
             g.setFont(face(13));
             g.setPen(QColor("#83939e"));
             g.drawText(sidebar + 24, y, W - sidebar - 30, row, Qt::AlignVCenter,
-                       t.voice == Voice::Audio
+                       t.mixChannel() ? "Double-click to edit routing"
+                       : t.voice == Voice::Audio
                            ? "Drop audio here   /   Arm this track and press R to record"
                            : "Double-click to draw a pattern");
         }
@@ -244,14 +245,18 @@ void Arrangement::drawBackground(QPainter& g) {
             177, y + 6,
             symbol("automation", t.hasAutomation() || expanded == i ? color(0) : QColor("#84909e"))
                 .pixmap(20, 20));
-        g.drawPixmap(sidebar - 33, y + 6,
-                     symbol(t.voice == Voice::Audio ? "wave" : "keys", col).pixmap(20, 20));
+        if (!t.mixChannel())
+            g.drawPixmap(sidebar - 33, y + 6,
+                         symbol(t.voice == Voice::Audio ? "wave" : "keys", col).pixmap(20, 20));
         g.setFont(face(11, true));
         button(g, {14, y + 30, 25, 21}, "M", t.mute, QColor("#ffc372"));
         button(g, {43, y + 30, 25, 21}, "S", t.solo, QColor("#81d0ff"));
         if (t.voice == Voice::Audio) {
             button(g, {72, y + 30, 25, 21}, "R", t.armed, QColor("#ff6476"));
             button(g, {101, y + 30, 42, 21}, "MON", t.monitor, color(0));
+        } else if (t.mixChannel()) {
+            g.setPen(col);
+            g.drawText(76, y + 45, t.voice == Voice::Bus ? "BUS" : "RETURN");
         }
     }
     g.restore();
@@ -533,7 +538,9 @@ void Arrangement::mouseDoubleClickEvent(QMouseEvent* e) {
             w.track().name = name;
             w.modified(true);
         }
-    } else if (w.track().voice != Voice::Audio) {
+    } else if (w.track().mixChannel()) {
+        w.editRouting(i);
+    } else if (w.track().instrument()) {
         if (!w.clip())
             w.newPattern();
         w.tabs->setCurrentIndex(1);

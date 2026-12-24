@@ -1,6 +1,6 @@
 # Fretwork user guide
 
-[Record](#record-a-guitar) · [Comp](#comp-a-guitar-solo-or-vocal) · [Tune](#tune-a-vocal) · [Automate](#draw-automation) · [Shortcuts](#editing) · [Projects](#projects-and-storage) · [Plug-ins](#plug-ins)
+[Record](#record-a-guitar) · [Mix](#route-a-mix) · [Monitor](#delay-compensation-and-monitoring) · [Comp](#comp-a-guitar-solo-or-vocal) · [Tune](#tune-a-vocal) · [Automate](#draw-automation) · [Shortcuts](#editing) · [Projects](#projects-and-storage) · [Plug-ins](#plug-ins)
 
 ## Run
 
@@ -14,7 +14,7 @@ Commands below assume a source checkout. For the installed app, replace `./run` 
 
 | Command | Result |
 | --- | --- |
-| `./run --blank` | Start with one guitar track |
+| `./run --blank` | Start with one empty audio track |
 | `./run --version` | Print the application version |
 | `./run --devices` | List named devices exposed by the installed SDL audio drivers |
 | `./run --check-pitch` | Analyze a 220 Hz test tone with each installed detector and print the actual CPU or GPU backend |
@@ -32,9 +32,34 @@ The command-line renderer refuses to replace existing output files or load exter
 4. For direct monitoring, keep **MON** off. To hear the insert chain through headphones, switch off any direct monitor mix and enable **MON**. Avoid feeding an open microphone through nearby speakers.
 5. Place the playhead on the ruler and press **R** to record. Press **R** again or **Esc** to finish. Capture writes a dry, 32-bit float stereo WAV. A mono input is copied to both channels. **R** suspends looping and overlapping clips play together. Use **Shift+R** to record alternate passes into take lanes.
 6. Add overdrive, a tone stack, noise gate, compressor, tape delay or room effect. Drag a knob vertically. Double-click to reset it. Right-click an insert's panel to reorder it.
-7. **Ctrl+S** saves a project. **Ctrl+E** exports a 24-bit WAV or FLAC. Select the arrangement or loop and an optional effect tail. The metronome and live input are excluded.
+7. **Ctrl+S** saves a project. **Ctrl+E** exports a 24-bit WAV or FLAC. Select the arrangement or loop and an optional effect tail. The tail lets delay, reverb and instrument releases continue without bringing in later clips. The metronome and live input are excluded.
 
 Fretwork uses the audio devices that Linux exposes. USB compatibility depends on the interface, its Linux support and its routing. The audio panel supports system defaults, SDL's available PipeWire, PulseAudio and ALSA backends, and a separate JACK client. The JACK client registers ports and attempts to connect to physical ports. Check the graph connections if a signal is missing. See the [interface check](hardware.md) before relying on it for a session.
+
+## Route a mix
+
+Start with **File → Mixer routing demo** in alpha.2. Press **Space**, then open **Routing** on **Music bus**. The drums drive a compressor on the other instruments. Switch the compressor's sidechain to **Off** to compare it with compression driven by the group itself. Adjust the **Shared room** send and listen to the change in ambience.
+
+![The Music bus sends to Shared room after its fader and uses Studio kit as the compressor key](routing.png)
+
+For your own session, open **Mixer** below the arrangement. Click a channel's output button, or select a track and press **Ctrl+Shift+M**. Changes preview during playback. **Apply routing** groups them into one undo step. **Cancel** restores the previous mix.
+
+1. **Group tracks.** Create a **+ Bus**. Set each source track's **Output** to that bus. Their signals now share a fader and insert chain on the way to Master. You can route one bus into another.
+2. **Share effects.** Create a **+ Return**, which starts with a Room insert. On each source, enable that return under **Sends** and set its level. The main output stays connected. **Post** follows the fader and pan. **Pre** takes the signal after inserts, before fader and pan. Mute closes both. The number beside the output shows how many sends are connected.
+3. **Set the wet level.** On a return, the built-in Room and Tape delay produce only the effect signal. Their Mix control scales that signal. Set third-party reverbs and delays to fully wet yourself. An empty return or a bypassed effect can add another copy of the dry signal.
+4. **Set up ducking.** Insert Compressor on the track or bus to turn down. In its **Sidechains** section, choose the trigger track, such as a kick. The detector receives a post-fader copy of that track. Adjust the compressor threshold and ratio while listening. Noise gate and [compatible external inserts](#plug-ins) also accept a key.
+
+Solo a bus or return to hear what feeds it. Solo a source to hear its downstream mix. A sidechain source can keep driving a soloed processor without its own output becoming audible. Mute the source to silence the key. The editor rejects feedback, including a return feeding a bus that sends back to it. Moving a track moves its connections. Removing a destination drops its sends or keys and reroutes affected main outputs to Master.
+
+### Delay compensation and monitoring
+
+**PDC** displays the longest compensated path in samples. Hover for milliseconds. Zero is normal with the built-in effects in the demo. Fretwork uses the latency reported by active plug-ins to align the paths meeting at each insert, bus, return and the master. A musical echo or reverb decay stays in the mix. Start, seek and changes to the routing or reported latency can briefly hold the playhead as the delays fill. Export removes that initial delay and includes the last samples of the selected range.
+
+- For software monitoring, enable **MON** on the input track. By default you hear the whole mix path, including its delay.
+- If PDC is above zero, enable **Low latency MON** before recording. Only the live input takes the shorter path. It keeps unkeyed built-in track effects, track and parent faders, pan, mute and solo. It skips external inserts, keyed effects, bus processing and sends. With zero reported delay you still hear the full chain.
+- Playback and export always use the full mix. Recording starts with the audible transport and stores dry audio. Plug-in timing changes wait until the take stops. Interface, driver and buffer delay still apply. Use the [hardware guide](hardware.md) to check recording alignment.
+
+Compensation depends on accurate plug-in reports. If a chain exceeds 10 seconds or alignment buffers exceed 64 MiB, playback shows a PDC warning and runs without compensation. Export stops in that case or if a processor changes latency during rendering. Bypass the affected processor or use a fixed latency setting before exporting again.
 
 ## Comp a guitar solo or vocal
 
@@ -68,7 +93,7 @@ Try **File → Vocal pitch demo** to open *Afterglow*, an eight-note synthetic v
 
 **Strength** controls how far each pitch moves toward the chosen note. **Expression** retains the original vibrato and bends. **Glide** smooths correction changes between notes. **Formants** shifts the vocal tone independently, with negative values for a darker sound. Keep moves small for natural vocals. Large shifts, heavy reverb, doubles and background instruments can produce audible artifacts or incorrect note boundaries.
 
-Pitch editing works on recorded clips with one voice at a time. Live input monitoring stays dry apart from track inserts. The editor processes the selected source region and leaves newly exposed audio dry if you extend the clip later. Remove tuning and reopen the editor to analyze a wider region.
+Pitch editing works on recorded clips with one voice at a time. Live input monitoring bypasses clip pitch edits. The editor processes the selected source region and leaves newly exposed audio dry if you extend the clip later. Remove tuning and reopen the editor to analyze a wider region.
 
 ### Optional GPU pitch detection
 
@@ -127,6 +152,7 @@ Volume spans silence at −60 dB through +12 dB. Pan runs from −100 (left) to 
 | Ctrl+T, Ctrl+Shift+T | Add audio or instrument track |
 | P | Create a two-bar note pattern |
 | Ctrl+P | Insert a processor on the selected track |
+| Ctrl+Shift+M | Edit outputs, sends and sidechains for the selected track |
 
 On instrument tracks, double-click the lane to access the piano roll. Click to add or remove notes, right-click a note for length and velocity, and scroll for other pitches. Choose keys, bass, drums, or a supported instrument plug-in. **File → Import MIDI** reads note events from Standard MIDI Files of type 0 or 1 at session tempo. **Export MIDI** writes a type 1 file with note events and the session tempo. Tempo changes scale note clips and loop marks. Audio stays at its original speed and sample position.
 
@@ -134,7 +160,7 @@ On instrument tracks, double-click the lane to access the piano roll. Click to a
 
 A session has a JSON manifest such as `song.fret` and a sibling folder `song.fret.media/` with project copies of its audio. Keep these together when copying a song. Edits reference source regions. Save writes new media before replacing the manifest. Removed media and raw takes are retained. Save often and maintain backups.
 
-Projects with automation use format 4. Without automation, projects with take lanes use format 3, vocal tuning alone uses format 2 and other projects use format 1. This build reads all four formats. Keep a copy before editing a session you need to open with an older build.
+This build reads formats 1 through 5. Buses, returns, sends, sidechains or Low latency MON require format 5. Otherwise automation uses format 4, take lanes use format 3, vocal tuning alone uses format 2 and basic projects use format 1. Keep a copy before editing a session you need to open with an older build.
 
 The default session directory is `/mnt/linuxdata/Fretwork Sessions` when the drive is writable. Otherwise the application uses `Fretwork Sessions` inside the user's Documents directory. Original recordings live in `Takes/` inside the session directory. Set `FRETWORK_SESSIONS` to change this location.
 
@@ -144,11 +170,13 @@ Choose **Add effect → Scan plug-ins** or **Choose file**. Each scan runs in a 
 
 | Format | Alpha support |
 | --- | --- |
-| Linux VST3 | Main mono or stereo audio, float32 processing, note events, parameter changes, component state |
-| Linux CLAP | One main bus per direction, parameter and note events, optional plug-in state |
-| Linux VST2 | Optional VeSTige adapter for `VSTPluginMain` and replacing processors |
-| LV2 | Lilv discovery, basic audio and control ports without required host features |
-| LADSPA | Audio and control ports with generic controls |
+| Linux VST3 | Mono or stereo main audio, one auxiliary input in bus 2, float32 processing, note events, parameter changes, component state and reported latency |
+| Linux CLAP | One main bus per direction, one auxiliary input in port 2, parameter and note events, optional state and latency extensions |
+| Linux VST2 | Optional VeSTige adapter for `VSTPluginMain`, replacing processors and initial delay |
+| LV2 | Lilv discovery, basic audio and control ports without required host features, designated latency port |
+| LADSPA | Audio and control ports, generic controls and a latency output named `latency` |
+
+Sidechain inputs can be mono or stereo. With the flat port layouts of VST2, LV2 and LADSPA, Fretwork treats the first two audio inputs as stereo main and inputs 3 and 4, when present, as the key. Other multichannel layouts can be incompatible. Some processors also require switching their own detector to external input.
 
 The scanner checks user and system plug-in folders and the `VST3_PATH`, `VST_PATH`, `CLAP_PATH` and `LADSPA_PATH` variables. Lilv handles LV2 search paths. For a VST3 bundle the binary is typically under `Contents/x86_64-linux/`. The host uses generic controls. It saves exposed values in parameter order, so keep plug-in versions stable. State support is bounded to 8 MiB per insert. The project manifest is limited to 32 MiB.
 
@@ -156,5 +184,5 @@ The scanner checks user and system plug-in folders and the `VST3_PATH`, `VST_PAT
 
 - A fixed 48 kHz stereo engine, 4/4, one tempo, up to 96 tracks, eight input channels and one armed audio track per take. Stereo capture currently selects inputs 1 and 2.
 - The session timeline spans up to 12 hours. Edited media is memory resident. Each source is limited to 115.2 million frames before and after resampling, about 40 minutes at 48 kHz. An hour of stereo float audio across clips uses about 1.38 GB of memory before overhead. Large imports and saves can pause the UI.
-- No vendor editor windows, Windows DLL loader, native macOS plug-ins, automatic delay compensation, sidechains, buses, live MIDI input, MIDI controller import, time stretching or crash recovery for unsaved edits. The supported plug-in layouts cover a subset of each API.
+- No vendor editor windows, Windows DLL loader, native macOS plug-ins, live MIDI input, MIDI controller import, time stretching or crash recovery for unsaved edits. The supported plug-in layouts cover a subset of each API.
 - Real USB hardware and third-party commercial plug-ins still need validation. The automated tests use controlled audio input and small compiled plug-in fixtures.

@@ -11,6 +11,7 @@ class Builtin final : public Plugin {
   public:
     explicit Builtin(const QString& id) {
         name = id;
+        acceptsSidechain = id == "Compressor" || id == "Noise gate";
         if (id == "Overdrive") {
             mode = Amp;
             params = {{"Drive", .29f}, {"Tone", .57f}, {"Output", .54f}, {"Mix", .8f}};
@@ -43,7 +44,7 @@ class Builtin final : public Plugin {
     int filled = 0;
     void process(float* l, float* r, int n, std::span<const float> p, const Context& ctx) override {
         if (ctx.automation.empty()) {
-            run<false>(l, r, n, p, nullptr, false);
+            run<false>(l, r, n, p, nullptr, false, ctx);
             return;
         }
         alignas(64) float curves[4][block];
@@ -59,11 +60,11 @@ class Builtin final : public Plugin {
             else
                 std::fill_n(curves[j], n, lane.curve.at(ctx.position, p[j]));
         }
-        run<true>(l, r, n, p, curves, sweepTime);
+        run<true>(l, r, n, p, curves, sweepTime, ctx);
     }
     template <bool automated>
     void run(float* l, float* r, int n, std::span<const float> p, const float (*curves)[block],
-             bool sweepTime) {
+             bool sweepTime, const Context& ctx) {
         float a = p[0], b = p[1], c = p.size() > 2 ? p[2] : 0, mix = p.size() > 3 ? p[3] : 0;
         float bass = amp(30 * a - 15), mid = amp(30 * b - 15), treble = amp(30 * c - 15);
         float threshold = amp(mode == Gate ? (-59 + 54 * a) : (-42 + 42 * a));
@@ -104,7 +105,8 @@ class Builtin final : public Plugin {
                 break;
             case Gate:
             case Comp: {
-                float level = std::max(std::abs(x), std::abs(y));
+                auto key = ctx.sidechain.empty() ? Stereo{x, y} : ctx.sidechain[i];
+                float level = std::max(std::abs(key.l), std::abs(key.r));
                 env += ((level > env) ? .1f : release) * (level - env);
                 float g;
                 if (mode == Gate) {
@@ -140,8 +142,8 @@ class Builtin final : public Plugin {
                         }
                     }
                     delay[head] = {x + z.r * b * .88f, y + z.l * b * .88f};
-                    x += z.l * c;
-                    y += z.r * c;
+                    x = (ctx.wetOnly ? 0 : x) + z.l * c;
+                    y = (ctx.wetOnly ? 0 : y) + z.r * c;
                 } else {
                     auto m = tap(1799), s = tap(2251), u = tap(3079), v = tap(3539);
                     float dl = .5f * (m.l + s.r + u.l - v.r);
@@ -150,8 +152,8 @@ class Builtin final : public Plugin {
                     low[1] += (1 - b * .94f) * (dr - low[1]);
                     float g = .15f + .32f * a;
                     delay[head] = {x + g * low[0], y + g * low[1]};
-                    x += c * dl;
-                    y += c * dr;
+                    x = (ctx.wetOnly ? 0 : x) + c * dl;
+                    y = (ctx.wetOnly ? 0 : y) + c * dr;
                 }
                 head = (head + 1) % delay.size();
                 if (filled < int(delay.size()))

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(Fretwork VERSION 0.1.0 LANGUAGES CXX)
-set(FRETWORK_VERSION "${PROJECT_VERSION}-alpha.1")
+set(FRETWORK_VERSION "${PROJECT_VERSION}-alpha.2")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -16,7 +16,7 @@ find_library(LILV NAMES lilv-0 liblilv-0.so.0 REQUIRED)
 find_library(JACK NAMES jack libjack.so.0 REQUIRED)
 add_library(studio STATIC ${PITCH_MODEL} src/crepe.cpp src/crepe_full.cpp src/detect_voice.cpp src/vocal.cpp
   src/midi.cpp src/tuner.cpp src/demo.cpp src/comp.cpp src/automation.cpp src/engine.cpp src/effects.cpp src/project.cpp src/device.cpp
-  src/plugins.cpp src/vst3.cpp src/clap.cpp)
+  src/plugins.cpp src/vst3.cpp src/clap.cpp src/routing.cpp)
 target_include_directories(studio PUBLIC src)
 option(LEGACY_VST "Build legacy VeSTige plug-in host (GPL-2.0-or-later interface)" ON)
 if(LEGACY_VST)
@@ -28,7 +28,7 @@ target_compile_options(studio PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(studio PUBLIC Qt5::Core PRIVATE Threads::Threads Eigen3::Eigen ${CMAKE_DL_LIBS}
    PkgConfig::SDL PkgConfig::SRC ${SNDFILE} ${LILV} ${JACK})
 add_library(desktop STATIC src/actions.cpp src/dialogs.cpp src/window.cpp src/arrangement.cpp
-  src/pitch_canvas.cpp src/vocal_editor.cpp src/comp_editor.cpp src/take_canvas.cpp src/automation_lanes.cpp)
+  src/pitch_canvas.cpp src/vocal_editor.cpp src/comp_editor.cpp src/take_canvas.cpp src/automation_lanes.cpp src/routing_editor.cpp)
 target_link_libraries(desktop PUBLIC studio Qt5::Widgets)
 target_compile_options(desktop PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(fretwork src/main.cpp)

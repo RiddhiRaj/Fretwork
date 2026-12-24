@@ -1,3 +1,4 @@
+#include "fixture_delay.h"
 #include <cstring>
 #include <pluginterfaces/base/ibstream.h>
 #include <pluginterfaces/vst/ivstaudioprocessor.h>
@@ -9,6 +10,7 @@ using namespace Steinberg::Vst;
 struct Gain final : IComponent, IAudioProcessor, IEditController {
     unsigned refs = 1;
     float gain = .5f;
+    FixtureDelay delay;
     bool ready = false;
     tresult queryInterface(const TUID id, void** obj) override {
         if (!std::memcmp(id, IComponent_iid, 16) || !std::memcmp(id, FUnknown_iid, 16))
@@ -35,8 +37,11 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
     tresult terminate() override { return kResultOk; }
     tresult getControllerClassId(TUID) override { return kResultFalse; }
     tresult setIoMode(IoMode) override { return kResultOk; }
-    int32 getBusCount(MediaType t, BusDirection) override { return t == kAudio; }
-    tresult getBusInfo(MediaType, BusDirection, int32, BusInfo& b) override {
+    int32 getBusCount(MediaType t, BusDirection d) override {
+        return t == kAudio ? (d == kInput ? FixtureDelay::buses : 1) : 0;
+    }
+    tresult getBusInfo(MediaType, BusDirection, int32 index, BusInfo& b) override {
+        b.busType = index == 0 ? kMain : kAux;
         b.channelCount = 2;
         return kResultOk;
     }
@@ -75,17 +80,19 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
         return kNotImplemented;
     }
     tresult canProcessSampleSize(int32 s) override { return s == kSample32 ? kResultOk : kResultFalse; }
-    uint32 getLatencySamples() override { return 0; }
+    uint32 getLatencySamples() override { return FixtureDelay::frames; }
     tresult setupProcessing(ProcessSetup& s) override {
         return s.sampleRate == 48000 ? kResultOk : kResultFalse;
     }
     tresult setProcessing(TBool s) override {
+        if (!s)
+            delay = {};
         ready = s;
         return kResultOk;
     }
     uint32 getTailSamples() override { return 0; }
     tresult process(ProcessData& d) override {
-        if (!ready || !d.processContext || d.numInputs != 1 || d.numOutputs != 1)
+        if (!ready || !d.processContext || d.numInputs != FixtureDelay::buses || d.numOutputs != 1)
             return kResultFalse;
         if (auto* changes = d.inputParameterChanges; changes && changes->getParameterCount()) {
             auto* q = changes->getParameterData(0);
@@ -96,7 +103,9 @@ struct Gain final : IComponent, IAudioProcessor, IEditController {
         }
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < d.numSamples; ++i)
-                d.outputs[0].channelBuffers32[ch][i] = gain * d.inputs[0].channelBuffers32[ch][i];
+                d.outputs[0].channelBuffers32[ch][i] =
+                    delay.tick(ch, gain * d.inputs[0].channelBuffers32[ch][i],
+                               FixtureDelay::frames ? d.inputs[1].channelBuffers32[ch][i] : 0);
         return kResultOk;
     }
 };

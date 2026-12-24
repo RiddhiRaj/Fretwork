@@ -2,7 +2,7 @@
 Type=Application
 Name=Fretwork
 GenericName=Digital Audio Workstation
-Comment=Record guitar, arrange tracks and mix audio
+Comment=Record, arrange and mix audio and software instruments
 Exec=fretwork %f
 Icon=fretwork
 Terminal=false

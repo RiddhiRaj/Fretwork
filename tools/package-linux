@@ -63,9 +63,9 @@ Maintainer: Fretwork contributors <87946275+RiddhiRaj@users.noreply.github.com>
 Homepage: https://github.com/RiddhiRaj/Fretwork
 Installed-Size: $(du -sk "$prefix" | cut -f1)
 Depends: ${deps#shlibs:Depends=}
-Description: Multitrack guitar and vocal workstation
- Record dry takes, edit a performance, adjust vocal pitch, automate
- track effects and render stereo WAV or FLAC mixes.
+Description: Multitrack digital audio workstation
+ Record audio, arrange instruments, edit takes and vocal pitch, route
+ tracks through buses and shared effects, and export WAV or FLAC mixes.
 CONTROL
 dpkg-deb --build --root-owner-group debian/fretwork "dist/$base-ubuntu24.04-amd64.deb"
 tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$SOURCE_DATE_EPOCH" \

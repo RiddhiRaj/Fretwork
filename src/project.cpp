@@ -1,5 +1,6 @@
 #include "comp.h"
 #include "core.h"
+#include "routing.h"
 #include "vocal.h"
 #include <QDir>
 #include <QFile>
@@ -197,6 +198,8 @@ std::shared_ptr<Sample> readAudio(const QString& path) {
     return result;
 }
 void writeProject(const Project& p, const QString& path) {
+    p.routingOrder();
+    bool routed = p.lowLatency;
     QDir dir(QFileInfo(path).absolutePath());
     QString media = QFileInfo(path).fileName() + ".media";
     if (!dir.mkpath(media))
@@ -277,6 +280,10 @@ void writeProject(const Project& p, const QString& path) {
                      {"state", QString::fromLatin1(s.state.toBase64())},
                      {"bypass", s.bypass},
                      {"values", values}};
+            if (s.sidechain >= 0) {
+                slot["sidechain"] = s.sidechain;
+                routed = true;
+            }
             if (!s.automation.empty()) {
                 Array lanes;
                 for (auto& lane : s.automation) {
@@ -292,6 +299,14 @@ void writeProject(const Project& p, const QString& path) {
         Obj track{{"name", t.name}, {"voice", int(t.voice)}, {"color", t.color}, {"input", t.input},
                   {"mute", t.mute}, {"solo", t.solo},        {"db", t.db},       {"pan", t.pan},
                   {"rack", rack},   {"clips", clips}};
+        if (t.mixChannel() || t.output >= 0 || !t.sends.empty()) {
+            routed = true;
+            track["output"] = t.output;
+            Array sends;
+            for (auto& send : t.sends)
+                sends.append(Obj{{"target", send.target}, {"db", send.db}, {"pre", send.pre}});
+            track["sends"] = sends;
+        }
         if (!t.volume.points.empty())
             track["volumeAutomation"] = writeCurve(t.volume);
         if (!t.balance.points.empty())
@@ -312,6 +327,10 @@ void writeProject(const Project& p, const QString& path) {
     }
     if (std::any_of(p.tracks.begin(), p.tracks.end(), [](auto& t) { return t.hasAutomation(); }))
         doc["fretwork"] = 4;
+    if (routed) {
+        doc["fretwork"] = 5;
+        doc["lowLatency"] = p.lowLatency;
+    }
     QByteArray bytes = QJsonDocument(doc).toJson(QJsonDocument::Compact);
     if (bytes.size() > 32 * 1024 * 1024)
         fail("Session manifest exceeds 32 MiB");
@@ -330,7 +349,7 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
         fail("Session manifest is too large");
     Obj root = QJsonDocument::fromJson(f.readAll()).object();
     const int version = root["fretwork"].toInt();
-    if ((version < 1 || version > 4) || root["rate"].toInt() != rate)
+    if ((version < 1 || version > 5) || root["rate"].toInt() != rate)
         fail("Unrecognized project or version");
     const auto vocals = root["vocals"].toArray();
     QHash<int, std::pair<const Sample*, std::shared_ptr<const VocalLayer>>> layers;
@@ -341,6 +360,11 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
     p.master = number(root["master"], -60, 6, -3);
     p.loop = root["loop"].toBool();
     p.click = root["click"].toBool();
+    if (root.contains("lowLatency")) {
+        if (version < 5 || !root["lowLatency"].isBool())
+            fail("Invalid monitoring setting");
+        p.lowLatency = root["lowLatency"].toBool();
+    }
     p.left = frame(root["left"]);
     p.right = frame(root["right"]);
     if (p.right <= p.left)
@@ -372,7 +396,23 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
         auto obj = value.toObject();
         Track t;
         t.name = obj["name"].toString("Track");
-        t.voice = Voice(std::clamp(obj["voice"].toInt(), 0, 3));
+        int voice = obj["voice"].toInt(-1);
+        if (voice < 0 || voice > (version >= 5 ? int(Voice::Return) : int(Voice::Kit)))
+            fail("Invalid track type");
+        t.voice = Voice(voice);
+        if (obj.contains("output") || obj.contains("sends")) {
+            t.output = obj["output"].toInt(-2);
+            if (version < 5 || t.output < -1 || !obj["sends"].isArray() ||
+                obj["sends"].toArray().size() >= maxTracks)
+                fail("Invalid mixer routing");
+            for (auto value : obj["sends"].toArray()) {
+                auto send = value.toObject();
+                double db = send["db"].toDouble(-100);
+                if (!send["pre"].isBool() || db < -60 || db > 12)
+                    fail("Invalid send settings");
+                t.sends.push_back({send["target"].toInt(-1), float(db), send["pre"].toBool()});
+            }
+        }
         t.color = std::clamp(obj["color"].toInt(), 0, 7);
         t.input = std::clamp(obj["input"].toInt(), -1, maxInputs - 1);
         t.solo = obj["solo"].toBool();
@@ -491,6 +531,11 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
                     s.values[i] = f;
                 ++i;
             }
+            if (so.contains("sidechain")) {
+                s.sidechain = so["sidechain"].toInt(-1);
+                if (version < 5 || s.sidechain < 0)
+                    fail("Invalid sidechain");
+            }
             s.bypass = so["bypass"].toBool();
             t.rack.push_back(std::move(s));
         }
@@ -498,25 +543,39 @@ Project readProject(const QString& path, bool trusted, QStringList& warnings) {
     }
     if (p.tracks.empty())
         fail("Session has no tracks");
+    p.routingOrder();
     return p;
 }
 void bounce(const Project& p, const QString& path, Frame first, Frame end,
-            const std::function<bool(double)>& progress) {
-    if (end <= first || first < 0 || end > maxTime)
+            const std::function<bool(double)>& progress, Frame tail) {
+    if (end <= first || first < 0 || end > maxTime || tail < 0 || tail > maxTime - end)
         fail("Select a non-empty export range");
     bool flac = path.endsWith(".flac", Qt::CaseInsensitive);
-    if (!flac && (end - first) * 6 >= 4294967000LL)
+    if (!flac && (end - first + tail) * 6 >= 4294967000LL)
         fail("WAV would exceed 4 GB. Choose FLAC or shorten the range.");
+    MixGraph graph(p);
     resetPlugins(p);
     writeAudio(path, (flac ? SF_FORMAT_FLAC : SF_FORMAT_WAV) | SF_FORMAT_PCM_24, [&](auto f) {
         Stereo data[block];
-        for (Frame pos = first; pos < end; pos += block) {
-            int count = int(std::min(Frame(block), end - pos));
-            render(p, pos, count, nullptr, data, true, false, pos == first);
-            writeFrames(f, data, count);
-            if (progress && (pos - first) % (block * 64) == 0 &&
-                !progress(double(pos - first) / (end - first)))
-                fail("Export cancelled");
+        const Frame firstOutput = first + graph.latency();
+        const Frame stop = end + tail + graph.latency();
+        Frame nextProgress = first;
+        for (Frame pos = first; pos < stop;) {
+            Frame boundary = pos < end ? end : stop;
+            int count = int(std::min<Frame>(block, boundary - pos));
+            graph.process(p, {pos}, count, nullptr, data, true, false, pos == first, nullptr, -1, false,
+                          pos >= end);
+            if (graph.latencyChanged())
+                fail("Plug-in latency changed during export. Let the mix settle and export again.");
+            int skip = int(std::clamp<Frame>(firstOutput - pos, 0, count));
+            if (count > skip)
+                writeFrames(f, data + skip, count - skip);
+            if (progress && pos >= nextProgress) {
+                if (!progress(double(pos - first) / (stop - first)))
+                    fail("Export cancelled");
+                nextProgress = pos + block * 64;
+            }
+            pos += count;
         }
     });
     resetPlugins(p);

@@ -1,5 +1,6 @@
 #include "comp.h"
 #include "core.h"
+#include "routing.h"
 #include <random>
 namespace fw {
 namespace {
@@ -109,9 +110,10 @@ Project demo() {
         kit.tracks[0].clips.push_back(drum);
         auto pcm = std::make_shared<Sample>();
         pcm->audio.resize(drum.length);
+        MixGraph kitGraph(kit);
         for (Frame f = 0; f < drum.length; f += block)
-            render(kit, start + f, int(std::min<Frame>(block, drum.length - f)), nullptr,
-                   pcm->audio.data() + f, true, false, f == 0);
+            kitGraph.process(kit, {start + f}, int(std::min<Frame>(block, drum.length - f)), nullptr,
+                             pcm->audio.data() + f, true, false, f == 0);
         pcm->index();
         drum.sample = pcm;
         drum.notes.clear();
@@ -121,6 +123,27 @@ Project demo() {
     p.tracks.push_back(bass);
     p.tracks.push_back(drums);
     p.tracks.push_back(keys);
+    return p;
+}
+
+Project routingDemo() {
+    auto p = demo();
+    p.name = "Copper Sky · Mix";
+    auto group = part("Music bus", 6, Voice::Bus, -2);
+    auto room = part("Shared room", 0, Voice::Return, -4);
+    auto fx = builtins();
+    group.rack = {load(fx[3])};
+    group.rack[0].sidechain = 3;
+    group.rack[0].values = {.35f, .58f, .05f};
+    room.rack = {load(fx[5])};
+    room.rack[0].values = {.64f, .4f, 1.f};
+    p.tracks[1].rack.pop_back();
+    for (int i : {1, 2, 4})
+        p.tracks[i].output = 5;
+    group.sends.push_back({6, -9, false});
+    p.tracks[3].sends.push_back({6, -16, true});
+    p.tracks.push_back(std::move(group));
+    p.tracks.push_back(std::move(room));
     return p;
 }
 

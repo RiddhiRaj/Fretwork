@@ -97,6 +97,8 @@ struct Context {
     bool playing;
     const Keys& keys;
     std::span<const ParameterLane> automation{};
+    std::span<const Stereo> sidechain{};
+    bool wetOnly = false;
 };
 struct Param {
     QString name;
@@ -106,7 +108,10 @@ struct Plugin {
     QString name;
     std::vector<Param> params;
     std::vector<float> parameterScratch;
-    bool instrument = false;
+    bool instrument = false, acceptsSidechain = false;
+    std::atomic<unsigned> latency{0};
+    std::atomic<bool> restartRequested{false};
+    virtual void reactivate() {}
     virtual ~Plugin() = default;
     virtual void process(float* l, float* r, int n, std::span<const float> values,
                          const Context& context) = 0;
@@ -125,11 +130,18 @@ struct Slot {
     bool bypass = false;
     QByteArray state;
     std::vector<ParameterLane> automation;
+    int sidechain = -1;
     void process(float* l, float* r, int n, const Context&) const;
 };
-enum class Voice { Audio, Keys, Bass, Kit };
+enum class Voice { Audio, Keys, Bass, Kit, Bus, Return };
+struct Send {
+    int target;
+    float db = -12;
+    bool pre = false;
+    bool operator==(const Send&) const = default;
+};
 struct Track {
-    QString name = "Guitar";
+    QString name = "Audio 1";
     Voice voice = Voice::Audio;
     int color = 0, input = 0; // -1 is stereo pair 1+2
     bool monitor = false, mute = false, solo = false, armed = false;
@@ -137,6 +149,10 @@ struct Track {
     std::vector<Clip> clips;
     std::vector<Slot> rack;
     Automation volume, balance;
+    int output = -1; // -1 is the stereo master
+    std::vector<Send> sends;
+    bool mixChannel() const { return voice == Voice::Bus || voice == Voice::Return; }
+    bool instrument() const { return voice != Voice::Audio && !mixChannel(); }
     bool hasAutomation() const;
     Stereo source(const Input& in) const {
         return input < 0 ? Stereo{in[0], in[1]} : Stereo{in[input], in[input]};
@@ -146,7 +162,7 @@ struct Project {
     QString name = "Untitled";
     int tempo = 120;
     float master = -3;
-    bool loop = false, click = false;
+    bool loop = false, click = false, lowLatency = false;
     Frame left = 0, right = 8 * rate;
     std::vector<Track> tracks{Track{}};
     Frame beat() const { return std::llround(60. * rate / tempo); }
@@ -154,6 +170,9 @@ struct Project {
     Frame end() const;
     Frame automationEnd() const;
     void setTempo(int bpm);
+    std::vector<int> routingOrder() const;
+    void swapTracks(int a, int b);
+    void removeTrack(int index);
 };
 struct Selection {
     int track = 0, clip = -1;
@@ -163,6 +182,7 @@ Project demo();
 Project vocalDemo();
 Project compDemo();
 Project automationDemo();
+Project routingDemo();
 std::shared_ptr<Sample> readAudio(const QString&);
 void writeBytes(const QString& path, const QByteArray& bytes);
 std::vector<Track> readMidi(const QString&, Frame beat, Frame start);
@@ -170,7 +190,7 @@ void writeMidi(const Project&, const QString&);
 void writeProject(const Project&, const QString&);
 Project readProject(const QString&, bool trusted, QStringList& warnings);
 void bounce(const Project&, const QString&, Frame first, Frame end,
-            const std::function<bool(double)>& progress = {});
+            const std::function<bool(double)>& progress = {}, Frame tail = 0);
 QString sessionsDir();
 
 std::vector<Descriptor> builtins();
@@ -234,14 +254,21 @@ class Tuner {
 
 // One publisher on the application thread, one reader in the output callback.
 // Retire old sessions and their last plug-in references only on the application thread.
+class MixGraph;
 class Engine {
-    std::unique_ptr<Project> current;
-    std::vector<std::unique_ptr<Project>> retired;
-    std::atomic<Project*> live{nullptr};
+    struct Snapshot {
+        Project project;
+        std::shared_ptr<MixGraph> graph;
+    };
+    std::unique_ptr<Snapshot> current;
+    std::vector<std::unique_ptr<Snapshot>> retired;
+    std::atomic<Snapshot*> live{nullptr};
     std::atomic<bool> reading{false}, parked{false};
     std::atomic<Frame> target{-1};
     std::atomic<Recorder*> sink{nullptr};
-    Frame cursor = 0;
+    Frame cursor = 0, heard = 0;
+    int pending = 0;
+    Frame sinceWrap = -1, lastLeft = 0, lastRight = 0;
     bool running = false;
 
   public:
@@ -250,7 +277,9 @@ class Engine {
     std::atomic<Frame> position{0};
     std::atomic<bool> playing{false};
     std::atomic<int> loadPermille{0};
-    void publish(const Project&);
+    void publish(const Project&, bool rebuild = false);
+    int latency() const;
+    bool refreshLatency(const Project&);
     void collect();
     void park();
     void resume() { parked = false; }

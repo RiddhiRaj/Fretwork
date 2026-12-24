@@ -125,6 +125,10 @@ class Window : public QMainWindow {
     float left = 0, right = 0, input = 0;
     QWidget* meter;
     QPushButton* add;
+    QPushButton *routingButton, *addBus, *addReturn, *lowLatency;
+    QLabel* latencyLabel;
+    void updateLatency();
+    void editRouting(int index);
     QPushButton* automationButton = nullptr;
     std::vector<std::function<void(Frame)>> controlReaders;
     int tick = 0;

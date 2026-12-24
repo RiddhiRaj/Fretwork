@@ -157,12 +157,13 @@ void Window::exportAudio() {
         engine.park();
         timer.stop();
         try {
-            bounce(p, file, range.currentIndex() ? p.left : 0,
-                   (range.currentIndex() ? p.right : p.end()) + Frame(tail.value() * rate),
-                   [&](double n) {
-                       progress.setValue(int(100 * n));
-                       return !progress.wasCanceled();
-                   });
+            bounce(
+                p, file, range.currentIndex() ? p.left : 0, range.currentIndex() ? p.right : p.end(),
+                [&](double n) {
+                    progress.setValue(int(100 * n));
+                    return !progress.wasCanceled();
+                },
+                Frame(tail.value() * rate));
         } catch (...) {
             resetPlugins(p);
             engine.resume();
@@ -279,7 +280,7 @@ void Window::insert() {
         return;
     protect([&] {
         auto s = load(units.at(list->currentRow()));
-        if (s.unit->instrument && track().voice == Voice::Audio)
+        if (s.unit->instrument && !track().instrument())
             fail("Select an instrument track first");
         if (s.unit->instrument)
             for (auto& old : track().rack)

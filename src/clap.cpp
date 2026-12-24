@@ -1,6 +1,7 @@
 #include "plugins.h"
 #include <clap/entry.h>
 #include <clap/ext/audio-ports.h>
+#include <clap/ext/latency.h>
 #include <clap/ext/note-ports.h>
 #include <clap/ext/params.h>
 #include <clap/ext/state.h>
@@ -38,16 +39,21 @@ struct Clap final : Plugin {
     const clap_plugin_t* plug = nullptr;
     std::atomic<bool> callback{false};
     bool active = false, started = false, midi = false;
-    clap_host_t host{CLAP_VERSION,
-                     this,
-                     "Fretwork",
-                     "Fretwork",
-                     "",
-                     "0.1.0",
-                     [](const clap_host_t*, const char*) -> const void* { return nullptr; },
-                     [](const clap_host_t*) {},
-                     [](const clap_host_t*) {},
-                     [](const clap_host_t* h) { static_cast<Clap*>(h->host_data)->callback = true; }};
+    clap_host_t host{
+        CLAP_VERSION,
+        this,
+        "Fretwork",
+        "Fretwork",
+        "",
+        "0.1.0",
+        [](const clap_host_t*, const char* id) -> const void* {
+            // Activation always queries the final reported latency.
+            static const clap_host_latency_t hostLatency{[](const clap_host_t*) {}};
+            return !std::strcmp(id, CLAP_EXT_LATENCY) ? &hostLatency : nullptr;
+        },
+        [](const clap_host_t* h) { static_cast<Clap*>(h->host_data)->restartRequested = true; },
+        [](const clap_host_t*) {},
+        [](const clap_host_t* h) { static_cast<Clap*>(h->host_data)->callback = true; }};
     Ports ports;
     std::vector<clap_param_info_t> info;
     std::vector<float> last;
@@ -109,13 +115,21 @@ struct Clap final : Plugin {
             if (!n)
                 return 0;
             clap_audio_port_info_t port{};
-            if (n > 1 || !audio->get(plug, 0, input, &port))
-                fail("Expected a single CLAP main bus");
+            if (n > (input ? 2u : 1u) || !audio->get(plug, 0, input, &port))
+                fail("Expected a CLAP main bus and at most one auxiliary input");
+            if (input && n == 2) {
+                clap_audio_port_info_t aux{};
+                if (!audio->get(plug, 1, true, &aux) || (aux.flags & CLAP_AUDIO_PORT_IS_MAIN) ||
+                    aux.channel_count < 1 || aux.channel_count > 2)
+                    fail("Expected a mono or stereo auxiliary input");
+                ports.auxiliary = int(aux.channel_count);
+            }
             return int(port.channel_count);
         };
         ports.inputs = channels(true);
         ports.outputs = channels(false);
         ports.validate();
+        acceptsSidechain = ports.auxiliary > 0;
         instrument = !ports.inputs;
         auto keyPorts = static_cast<const clap_plugin_note_ports_t*>(
             plug->get_extension(plug, CLAP_EXT_NOTE_PORTS));
@@ -142,7 +156,18 @@ struct Clap final : Plugin {
         last.assign(info.size(), -1);
         moves.resize(info.size());
         events.resize(info.size() + notes.size());
+        reactivate();
+    }
+    void reactivate() override {
+        if (started)
+            plug->stop_processing(plug);
+        started = false;
+        if (active)
+            plug->deactivate(plug);
         active = plug->activate(plug, rate, 1, block);
+        auto delay =
+            static_cast<const clap_plugin_latency_t*>(plug->get_extension(plug, CLAP_EXT_LATENCY));
+        latency = active && delay ? delay->get(plug) : 0;
         if (!active)
             fail("Could not activate CLAP plug-in");
     }
@@ -163,6 +188,8 @@ struct Clap final : Plugin {
             plug->reset(plug);
     }
     void process(float* l, float* r, int n, std::span<const float> p, const Context& ctx) override {
+        if (!active)
+            return;
         if (!started) {
             started = plug->start_processing(plug);
             if (!started)
@@ -217,9 +244,10 @@ struct Clap final : Plugin {
                                    }};
         clap_output_events_t outputs{nullptr,
                                      [](const auto*, const clap_event_header_t*) { return false; }};
-        ports.prepare(l, r, n);
-        clap_audio_buffer_t in{ports.in, nullptr, uint32_t(ports.inputs), 0, 0},
-            out{ports.out, nullptr, uint32_t(ports.outputs), 0, 0};
+        ports.prepare(l, r, n, ctx.sidechain);
+        clap_audio_buffer_t in[2]{{ports.in, nullptr, uint32_t(ports.inputs), 0, 0},
+                                  {ports.in + 2, nullptr, uint32_t(ports.auxiliary), 0, 0}};
+        clap_audio_buffer_t out{ports.out, nullptr, uint32_t(ports.outputs), 0, 0};
         clap_event_transport_t time{};
         time.header = {sizeof(time), 0, 0, CLAP_EVENT_TRANSPORT, 0};
         time.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE |
@@ -230,7 +258,8 @@ struct Clap final : Plugin {
         time.tsig_num = time.tsig_denom = 4;
         time.song_pos_beats =
             clap_beattime(double(ctx.position) * ctx.tempo * CLAP_BEATTIME_FACTOR / (60 * rate));
-        clap_process_t data{-1, uint32_t(n), &time,   &in, &out, ports.inputs ? 1u : 0u,
+        clap_process_t data{-1, uint32_t(n), &time,
+                            in, &out,        ports.auxiliary ? 2u : ports.inputs ? 1u : 0u,
                             1,  &inputs,     &outputs};
         if (plug->process(plug, &data) != CLAP_PROCESS_ERROR)
             ports.finish(l, r, n);

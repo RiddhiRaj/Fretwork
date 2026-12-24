@@ -3,14 +3,34 @@
 #include <iostream>
 using namespace fw;
 
+struct LookaheadFixture final : Plugin {
+    std::array<Stereo, 347> fifo{};
+    int head = 0;
+    LookaheadFixture() { latency = fifo.size(); }
+    void reset() override {
+        head = 0;
+        fifo.fill({});
+    }
+    void process(float* l, float* r, int n, std::span<const float>, const Context&) override {
+        for (int i = 0; i < n; ++i) {
+            std::swap(fifo[head].l, l[i]);
+            std::swap(fifo[head].r, r[i]);
+            if (++head == int(fifo.size()))
+                head = 0;
+        }
+    }
+};
+
 int main(int argc, char** argv) {
     constexpr int count = 4000, period = 128;
-    bool comp = false, automation = false;
+    bool comp = false, automation = false, routing = false;
     for (int i = 1; i < argc; ++i) {
         if (QByteArray(argv[i]) == "--comp")
             comp = true;
         else if (QByteArray(argv[i]) == "--automation")
             automation = true;
+        else if (QByteArray(argv[i]) == "--routing")
+            routing = true;
         else
             return 2;
     }
@@ -19,6 +39,9 @@ int main(int argc, char** argv) {
         std::cout << "Four takes per track, 16 sections with synchronized 8 ms crossfades.\n";
     if (automation)
         std::cout << "Three active lanes per track for volume, pan and EQ treble.\n";
+    if (routing)
+        std::cout << "One group bus with keyed compression, a shared room, pre/post sends and 347 "
+                     "samples of plug-in latency.\n";
     for (int tracks : {1, 16, 64}) {
         Project p;
         p.tracks.clear();
@@ -56,6 +79,24 @@ int main(int argc, char** argv) {
                 t.rack[0].automation.push_back({2, treble, "Treble"});
             }
             p.tracks.push_back(t);
+        }
+        if (routing) {
+            auto fx = builtins();
+            Track group, room;
+            group.voice = Voice::Bus;
+            group.rack = {load(fx[3])};
+            group.rack.front().sidechain = 0;
+            room.voice = Voice::Return;
+            room.rack = {load(fx[5])};
+            Slot delay;
+            delay.unit = std::make_shared<LookaheadFixture>();
+            p.tracks[0].rack.push_back(delay);
+            for (int i = 0; i < tracks; ++i) {
+                p.tracks[i].output = tracks;
+                p.tracks[i].sends.push_back({tracks + 1, -12, i % 2 == 0});
+            }
+            p.tracks.push_back(std::move(group));
+            p.tracks.push_back(std::move(room));
         }
         Engine engine;
         engine.publish(p);

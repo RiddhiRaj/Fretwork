@@ -26,6 +26,10 @@ void Window::refresh(bool rebuild) {
     tempo->setEnabled(!take);
     loop->setEnabled(!take);
     automationButton->setEnabled(!take);
+    for (auto* b : {routingButton, addBus, addReturn, lowLatency})
+        b->setEnabled(!take);
+    lowLatency->setChecked(p.lowLatency);
+    updateLatency();
     play->setChecked(engine.playing);
     record->setChecked(bool(take));
     play->setIcon(engine.playing ? symbol("pause", color(0)) : symbol("play", "#15231f"));
@@ -95,21 +99,32 @@ void Window::addTrack(Voice voice) {
     Track t;
     t.voice = voice;
     t.color = int(p.tracks.size() % 8);
-    bool audio = voice == Voice::Audio;
-    t.name = QString(audio ? "Audio %1" : "Instrument %1").arg(p.tracks.size() + 1);
+    if (t.mixChannel()) {
+        int number = 1 + std::count_if(p.tracks.begin(), p.tracks.end(),
+                                       [voice](const auto& old) { return old.voice == voice; });
+        t.name = QString(voice == Voice::Bus ? "Bus %1" : "Return %1").arg(number);
+        if (voice == Voice::Return) {
+            t.rack.push_back(load({"Built-in", {}, "Room", "Room"}));
+            t.rack.front().values[2] = 1;
+        }
+    } else
+        t.name = QString(t.instrument() ? "Instrument %1" : "Audio %1").arg(p.tracks.size() + 1);
     sel = {int(p.tracks.size()), -1};
     p.tracks.push_back(t);
     modified(true);
     for (auto bar : view->findChildren<QScrollBar*>())
         if (bar->orientation() == Qt::Vertical)
             bar->setValue(bar->maximum());
-    if (!audio)
+    if (t.instrument())
         newPattern();
+    if (t.mixChannel())
+        message("Select a source and open Routing to connect it to " + t.name);
 }
 void Window::trackMenu(int index, QPoint global) {
     if (take)
         return;
     QMenu menu;
+    menu.addAction("Routing…", [this, index] { editRouting(index); });
     menu.addAction(view->showingAutomation(index) ? "Hide automation lanes" : "Show automation lanes",
                    [this, index] { view->showAutomation(index); });
     menu.addAction("Rename…", [this, index] {
@@ -137,7 +152,7 @@ void Window::trackMenu(int index, QPoint global) {
             menu.addAction(d < 0 ? "Move up" : "Move down", [this, index, d] {
                 remember();
                 view->resetEditing(true);
-                std::swap(p.tracks[index], p.tracks[index + d]);
+                p.swapTracks(index, index + d);
                 sel.track = index + d;
                 modified(true);
             });
@@ -145,7 +160,7 @@ void Window::trackMenu(int index, QPoint global) {
         menu.addAction("Remove track", [this, index] {
             remember();
             view->resetEditing(true);
-            p.tracks.erase(p.tracks.begin() + index);
+            p.removeTrack(index);
             sel = {std::min(index, int(p.tracks.size()) - 1), -1};
             modified(true);
         });
@@ -205,7 +220,7 @@ void Window::clipMenu(QPoint global) {
 void Window::newPattern() {
     if (take)
         return;
-    if (track().voice == Voice::Audio) {
+    if (!track().instrument()) {
         addTrack(Voice::Keys);
         return;
     }

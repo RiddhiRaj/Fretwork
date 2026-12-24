@@ -240,6 +240,35 @@ class Meter : public QWidget {
         }
     }
 };
+class ChannelLevel final : public QWidget {
+    int bars = 0;
+
+  public:
+    ChannelLevel() {
+        setFixedWidth(9);
+        setMinimumHeight(36);
+        setToolTip("Channel peak   ·   −60 to 0 dBFS");
+    }
+    void follow(float peak) {
+        int value =
+            peak > .001f
+                ? std::clamp(20 + int(std::floor(20 * std::log10(std::min(peak, 1.f)) / 3)), 1, 20)
+                : 0;
+        if (value != bars) {
+            bars = value;
+            update();
+        }
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter g(this);
+        for (int i = 0; i < 20; ++i) {
+            auto col = i == 19 ? "#ff6476" : i >= 17 ? "#ffbf71" : "#5ee4bf";
+            int y = height() - (i + 1) * height() / 20;
+            g.fillRect(0, y, width(), std::max(1, height() - i * height() / 20 - y - 1),
+                       QColor(i < bars ? col : "#11161d"));
+        }
+    }
+};
 bool followSlider(QSlider* slider, int value) {
     if (slider->isSliderDown() || slider->value() == value)
         return false;
@@ -511,6 +540,28 @@ void Window::build() {
     tabs->addTab("Mixer");
     strip->addWidget(tabs);
     strip->addStretch();
+    latencyLabel = label("", "dim");
+    strip->addWidget(latencyLabel);
+    lowLatency = button("Low latency MON", [this] {
+        if (take)
+            return;
+        remember();
+        p.lowLatency = !p.lowLatency;
+        modified();
+    });
+    lowLatency->setCheckable(true);
+    lowLatency->setObjectName("lowLatency");
+    lowLatency->setToolTip("When the mix has plug-in delay, monitor through unkeyed built-in effects "
+                           "and faders only. Playback and export keep all processing.");
+    strip->addWidget(lowLatency);
+    addBus = button("+  Bus", [this] { addTrack(Voice::Bus); });
+    addReturn = button("+  Return", [this] { addTrack(Voice::Return); });
+    strip->addWidget(addBus);
+    strip->addWidget(addReturn);
+    routingButton = button("Routing", [this] { editRouting(sel.track); });
+    routingButton->setObjectName("routing");
+    routingButton->setToolTip("Outputs, sends and sidechains   Ctrl+Shift+M");
+    strip->addWidget(routingButton);
     add = button("+  Add effect", [this] {
         if (tabs->currentIndex() == 1)
             newPattern();
@@ -570,6 +621,14 @@ void Window::menus() {
             view->showAutomation(0);
         }
     });
+    file->addAction("Mixer routing demo", this, [this] {
+        if (discard()) {
+            replace(routingDemo(), {}, true);
+            select(5);
+            tabs->setCurrentIndex(2);
+            message("Music bus   ·   Open Routing to see the drum sidechain and room send");
+        }
+    });
     file->addAction("Save", this, [this] { save(); }, QKeySequence::Save);
     file->addAction("Save as…", this, [this] { save(true); }, QKeySequence::SaveAs);
     file->addSeparator();
@@ -594,6 +653,10 @@ void Window::menus() {
         "Add audio track", this, [this] { addTrack(Voice::Audio); }, QKeySequence("Ctrl+T"));
     track->addAction(
         "Add instrument", this, [this] { addTrack(Voice::Keys); }, QKeySequence("Ctrl+Shift+T"));
+    track->addAction("Add bus", this, [this] { addTrack(Voice::Bus); });
+    track->addAction("Add return", this, [this] { addTrack(Voice::Return); });
+    track->addAction(
+        "Routing…", this, [this] { editRouting(sel.track); }, QKeySequence("Ctrl+Shift+M"));
     track->addAction("New pattern", this, &Window::newPattern, QKeySequence("P"));
     track->addAction("Add plug-in…", this, &Window::insert, QKeySequence("Ctrl+P"));
     track->addAction("Track settings…", this, [this] { trackMenu(sel.track, QCursor::pos()); });
@@ -641,11 +704,13 @@ QWidget* Window::inspector() {
             route->addItem("Mono   ·   Input " + QString::number(j + 1), j);
         route->addItem("Stereo   ·   Inputs 1 + 2", -1);
         route->setCurrentIndex(t.input < 0 ? maxInputs : t.input);
-    } else {
+    } else if (t.instrument()) {
         route->addItems({"Electric keys", "Bass synth", "Drum kit"});
         route->setCurrentIndex(int(t.voice) - 1);
+    } else {
+        route->addItem(t.voice == Voice::Bus ? "Bus   ·   Group inputs" : "Return   ·   Sends");
     }
-    route->setEnabled(!take);
+    route->setEnabled(!take && !t.mixChannel());
     connect(route, qOverload<int>(&QComboBox::activated), this, [this, route](int i) {
         remember();
         if (track().voice == Voice::Audio)
@@ -695,7 +760,9 @@ QWidget* Window::inspector() {
     slider("GAIN", &Track::db, 10, -600, 120);
     slider("PAN", &Track::pan, 100, -100, 100);
     box->addStretch();
-    auto hint = label(t.voice == Voice::Audio
+    auto hint = label(t.mixChannel() ? "Output    /    " +
+                                           (t.output < 0 ? QString("Master") : p.tracks[t.output].name)
+                      : t.voice == Voice::Audio
                           ? (device.captureActive() ? "Input enabled   /   Dry capture"
                                                     : "Input off   /   Choose Audio to enable")
                           : "Double-click lane to draw notes",
@@ -725,8 +792,11 @@ QWidget* Window::effects() {
             },
             slot.bypass ? QColor("#84909e") : color(track().color));
         toggle->setFixedSize(25, 26);
+        toggle->setEnabled(!take);
         head->addWidget(toggle);
         auto title = label(slot.desc.name, "heading");
+        if (slot.unit && slot.unit->latency.load())
+            title->setToolTip(QString("%1 samples of latency").arg(slot.unit->latency.load()));
         title->setMaximumWidth(200);
         head->addWidget(title);
         head->addStretch();
@@ -737,8 +807,11 @@ QWidget* Window::effects() {
             modified(true);
         });
         del->setFixedSize(25, 26);
+        del->setEnabled(!take);
         head->addWidget(del);
         box->addLayout(head);
+        if (slot.sidechain >= 0)
+            box->addWidget(label("KEY    /    " + p.tracks[slot.sidechain].name, "dim"));
         auto controls = new QHBoxLayout;
         box->addLayout(controls);
         controls->setSpacing(0);
@@ -799,6 +872,8 @@ QWidget* Window::effects() {
         module->setMinimumWidth(180);
         module->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(module, &QWidget::customContextMenuRequested, this, [this, i, module](QPoint pt) {
+            if (take)
+                return;
             QMenu menu;
             for (int delta : {-1, 1}) {
                 if (i + delta < 0 || i + delta >= int(track().rack.size()))
@@ -821,12 +896,24 @@ QWidget* Window::mixer() {
     auto row = boxLayout<QHBoxLayout>(child, 10, 7, 8);
     for (int i = 0; i < int(p.tracks.size()); ++i) {
         auto strip = panel("module");
-        strip->setFixedWidth(124);
+        strip->setFixedWidth(142);
         auto box = boxLayout<QVBoxLayout>(strip, 8, 6, 4);
         auto& t = p.tracks[i];
         auto name = label(t.name, "heading");
+        name->setText(name->fontMetrics().elidedText(t.name, Qt::ElideRight, 122));
+        name->setToolTip(t.name);
         name->setStyleSheet("color:" + color(t.color).name());
         box->addWidget(name);
+        auto target = t.output < 0 ? QString("Master") : p.tracks[t.output].name;
+        auto dest = button("", [this, i] { editRouting(i); });
+        dest->setObjectName(QString("route%1").arg(i));
+        dest->setStyleSheet("font-size:11px;padding:2px 4px;");
+        dest->setText(dest->fontMetrics().elidedText(
+            "→  " + target + (t.sends.empty() ? QString() : QString("   +%1").arg(t.sends.size())),
+            Qt::ElideRight, 109));
+        dest->setToolTip("Output   ·   " + target + "\nClick for sends and sidechains");
+        dest->setEnabled(!take);
+        box->addWidget(dest);
         auto pan = new QSlider(Qt::Horizontal);
         pan->setRange(-100, 100);
         pan->setValue(t.pan * 100);
@@ -852,7 +939,32 @@ QWidget* Window::mixer() {
         }
         auto duo = new QHBoxLayout;
         duo->addWidget(gain);
-        duo->addWidget(value);
+        auto readout = new QVBoxLayout;
+        readout->setSpacing(3);
+        readout->addStretch();
+        readout->addWidget(value);
+        QString badge = t.voice == Voice::Return ? "RETURN"
+                        : t.voice == Voice::Bus  ? "BUS"
+                        : t.instrument()         ? "INSTRUMENT"
+                                                 : "AUDIO";
+        auto type = label(badge, "dim");
+        type->setStyleSheet("font-size:10px;color:" + color(t.color).name());
+        readout->addWidget(type);
+        QStringList keys;
+        for (auto& s : t.rack)
+            if (s.sidechain >= 0)
+                keys << QString::number(s.sidechain + 1);
+        if (!keys.empty()) {
+            auto side = label("KEY  " + keys.join(" · "), "dim");
+            side->setMaximumWidth(75);
+            side->setToolTip("Sidechain source tracks    ·    " + keys.join(", "));
+            readout->addWidget(side);
+        }
+        readout->addStretch();
+        duo->addLayout(readout, 1);
+        auto level = new ChannelLevel;
+        duo->addWidget(level);
+        controlReaders.emplace_back([this, i, level](Frame) { level->follow(peaks[i]); });
         box->addLayout(duo, 1);
         auto flags = new QHBoxLayout;
         for (bool solo : {false, true}) {
@@ -894,6 +1006,8 @@ void Window::rack() {
     roll = nullptr;
     int tab = tabs->currentIndex();
     add->setVisible(tab != 2);
+    addBus->setVisible(tab == 2);
+    addReturn->setVisible(tab == 2);
     add->setText(tab == 0 ? "+  Add effect" : "+  New pattern");
     if (tab == 2)
         contents = mixer();
@@ -914,6 +1028,13 @@ void Window::rack() {
     contents->setMinimumHeight(132);
     lower->addWidget(contents, 1);
 }
+void Window::updateLatency() {
+    int samples = engine.latency();
+    latencyLabel->setText(samples < 0 ? "PDC limit exceeded" : QString("PDC   %1 smp").arg(samples));
+    latencyLabel->setToolTip(samples < 0 ? "Compensation disabled. Bypass high-latency inserts."
+                                         : QString("Automatic plug-in delay compensation    ·    %1 ms")
+                                               .arg(samples * 1000. / rate, 0, 'f', 2));
+}
 void Window::pulse() {
     engine.collect();
     ++tick;
@@ -924,6 +1045,11 @@ void Window::pulse() {
         for (auto& s : t.rack)
             if (s.unit)
                 s.unit->idle();
+    if (!take && !QApplication::activeModalWidget())
+        protect([this] {
+            if (engine.refreshLatency(p))
+                updateLatency();
+        });
     auto decay = [](float& v, std::atomic<float>& src) {
         v = std::max(v * .94f, src.exchange(0));
         if (v < .0001f)
